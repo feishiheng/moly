@@ -33,9 +33,39 @@ Moly 是一个完全本地的 iPhone 原型。它不做任务列表，只在首�
 ## 在 macOS 上运行
 
 1. 用能够识别你当前 iPhone 系统版本的 Xcode 打开 `Moly.xcodeproj`。
-2. 选择 `Moly` target，在 **Signing & Capabilities** 中选择你的开发团队。
-3. 如果 `com.local.moly` 与现有标识冲突，改成你自己的 Bundle Identifier。
+2. 设置本机环境变量 `MOLY_DEVELOPMENT_TEAM` 和 `MOLY_BUNDLE_ID`。
+3. 选择 `Moly` target，在 **Signing & Capabilities** 中确认你的开发团队和 Bundle Identifier。
 4. 选择 iPhone 模拟器或你的真机并运行。
+
+命令行真机部署需要本机提供：
+
+```fish
+set -gx MOLY_DEVELOPMENT_TEAM <你的 Apple Developer Team ID>
+set -gx MOLY_BUNDLE_ID <你的唯一 Bundle Identifier>
+set -gx MOLY_DEVICE_ID <你的 iPhone 设备 ID>
+```
+
+构建并安装：
+
+```bash
+xcodebuild \
+  -project Moly.xcodeproj \
+  -scheme Moly \
+  -configuration Debug \
+  -destination "id=$MOLY_DEVICE_ID" \
+  -derivedDataPath build/DerivedData \
+  -allowProvisioningUpdates \
+  build
+
+xcrun devicectl device install app \
+  --device "$MOLY_DEVICE_ID" \
+  build/DerivedData/Build/Products/Debug-iphoneos/Moly.app
+
+xcrun devicectl device process launch \
+  --device "$MOLY_DEVICE_ID" \
+  --terminate-existing \
+  "$MOLY_BUNDLE_ID"
+```
 
 运行测试：
 
