@@ -200,7 +200,7 @@ struct LocalTemplatePlanner: Sendable {
             .last(where: { $0.openSourceStage == .chooseIssue })
             .flatMap(bestURL(from:))
             .flatMap { EvidenceRules.isSpecificGitHubIssueURL($0) ? $0 : nil }
-        let completedStages = Set(receipts.compactMap { receipt in
+        let completedStages = Set<OpenSourceStage>(receipts.compactMap { receipt in
             guard let stage = receipt.openSourceStage else { return nil }
             if stage == .chooseIssue {
                 guard let url = bestURL(from: receipt),
