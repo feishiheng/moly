@@ -1,244 +1,244 @@
 import Foundation
 
+enum GoalStatus: String, Codable, Equatable, Sendable {
+    case draft
+    case active
+    case paused
+    case completed
+}
+
+enum MilestoneStatus: String, Codable, Equatable, Sendable {
+    case pending
+    case active
+    case completed
+    case blocked
+}
+
 enum ActionStatus: String, Codable, Equatable, Sendable {
     case ready
     case deferred
-    case needsRevision
+    case paused
+    case blocked
+    case completed
+    case superseded
+    case cancelled
 }
 
-enum OpenSourceStage: String, Codable, Equatable, Sendable {
-    case chooseIssue
-    case readIssue
-    case formulateQuestion
-    case findSourceEntry
-
-    static func inferred(from title: String) -> OpenSourceStage? {
-        if title.hasPrefix("只选一个") { return .chooseIssue }
-        if title.hasPrefix("只读完选中 issue") { return .readIssue }
-        if title.hasPrefix("只留下一个真正不理解的问题") { return .formulateQuestion }
-        if title.hasPrefix("只为上一个问题找到一个源码入口") { return .findSourceEntry }
-        return nil
-    }
+enum PlanningOperation: String, Codable, Equatable, Sendable {
+    case clarifyGoal
+    case createOrRevisePlan
+    case chooseNextAction
+    case handleFeedback
+    case assessCompletion
 }
 
-enum EvidenceRules {
-    static func firstWebURL(in text: String) -> URL? {
-        let punctuation = CharacterSet(charactersIn: "，。；、,.);]}>\"")
-        for token in text.split(whereSeparator: { $0.isWhitespace }) {
-            let candidate = String(token).trimmingCharacters(in: punctuation)
-            if let url = URL(string: candidate),
-               url.scheme == "https" || url.scheme == "http" {
-                return url
-            }
-        }
-        return nil
-    }
+enum PlanningDecision: String, Codable, Equatable, Sendable {
+    case askQuestion
+    case proposePlan
+    case proposeAction
+    case revisePlan
+    case horizonComplete
+    case goalCompleteCandidate
+    case cannotPlan
+}
 
-    static func specificGitHubIssueURL(in text: String) -> URL? {
-        guard let url = firstWebURL(in: text), isSpecificGitHubIssueURL(url) else {
-            return nil
-        }
-        return url
-    }
+enum PlanningBoundaryKind: String, Codable, Equatable, Sendable {
+    case horizonComplete
+    case goalCompleteCandidate
+    case cannotPlan
+}
 
-    static func isSpecificGitHubIssueURL(_ url: URL) -> Bool {
-        let parts = url.pathComponents.filter { $0 != "/" }
-        return url.host?.lowercased() == "github.com" &&
-            parts.count >= 4 &&
-            parts[2].lowercased() == "issues" &&
-            Int(parts[3]) != nil
-    }
-
-    static func satisfies(_ note: String, for stage: OpenSourceStage?) -> Bool {
-        guard !note.trimmed.isEmpty else { return false }
-        guard stage == .chooseIssue else { return true }
-        return specificGitHubIssueURL(in: note) != nil
-    }
+enum ReminderKind: String, Codable, Equatable, Sendable {
+    case action
+    case planning
 }
 
 struct Goal: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
-    var title: String
+    var intent: String
+    var desiredOutcome: String
+    var successCriteria: [String]
+    var hardConstraints: [String]
     var why: String
-    let createdAt: Date
-}
-
-struct NextAction: Codable, Equatable, Identifiable, Sendable {
-    let id: UUID
-    let goalID: UUID
-    var title: String
-    var instruction: String
-    var completionCriteria: String
-    var whyNow: String
-    var estimatedMinutes: Int
-    var resourceURL: URL?
-    var resumeNote: String
-    var status: ActionStatus
-    var deferCount: Int
-    var deferredUntil: Date?
-    var stuckNote: String?
+    var context: String
+    var status: GoalStatus
     let createdAt: Date
     var updatedAt: Date
-    var openSourceStage: OpenSourceStage? = nil
+
+    var displayTitle: String {
+        desiredOutcome.trimmed.isEmpty ? intent : desiredOutcome
+    }
 }
 
-struct FrozenIdea: Codable, Equatable, Identifiable, Sendable {
+struct Milestone: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
-    var text: String
-    var note: String
-    let createdAt: Date
+    var outcome: String
+    var exitCriteria: String
+    var status: MilestoneStatus
 }
 
-struct CompletionReceipt: Codable, Equatable, Identifiable, Sendable {
-    static let legacyMissingGoalID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+struct PlanHorizon: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let goalID: UUID
+    var version: Int
+    var milestones: [Milestone]
+    var rationale: String
+    var assumptions: [String]
+    var changes: [String]
+    let createdAt: Date
 
+    var activeMilestone: Milestone? {
+        milestones.first(where: { $0.status == .active })
+    }
+}
+
+struct PlannedAction: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let goalID: UUID
+    let planID: UUID
+    let milestoneID: UUID
+    var sourceActionID: UUID?
+    var instruction: String
+    var evidenceRequirement: String
+    var estimatedMinutes: Int
+    var whyNow: String
+    var rationale: String
+    var assumptions: [String]
+    var changes: [String]
+    var references: [String]
+    var status: ActionStatus
+    var resumeNote: String
+    var deferCount: Int
+    var deferredUntil: Date?
+    var blockedReason: String?
+    let createdAt: Date
+    var updatedAt: Date
+}
+
+struct Evidence: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     let actionID: UUID
     let goalID: UUID
-    let title: String
-    let outcomeNote: String
-    let resourceURL: URL?
-    let resumeNote: String
-    let completedAt: Date
-    let openSourceStage: OpenSourceStage?
+    var summary: String
+    var references: [String]
+    let createdAt: Date
+    var correctionOf: UUID?
+    var consumedAt: Date?
 }
 
-enum SuggestionOrigin: String, Codable, Equatable, Sendable {
-    case newGoal
-    case nextAction
-    case revision
-    case legacyUnknown
-}
-
-struct ActionSuggestion: Codable, Equatable, Identifiable, Sendable {
+struct PlanningRevision: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     let goalID: UUID
-    let replacesActionID: UUID?
-    var origin: SuggestionOrigin
-    var title: String
-    var instruction: String
-    var completionCriteria: String
-    var whyNow: String
-    var estimatedMinutes: Int
-    var resourceURL: URL?
-    var resumeNote: String
-    var openSourceStage: OpenSourceStage? = nil
+    let planVersion: Int?
+    let operation: PlanningOperation
+    let decision: PlanningDecision
+    let rationale: String
+    let assumptions: [String]
+    let changes: [String]
+    let createdAt: Date
 }
 
-struct Preferences: Codable, Equatable, Sendable {
-    var remindersEnabled = false
-    var dailyReminderMinute = 22 * 60 + 30
+struct InboxIdea: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    var text: String
+    let createdAt: Date
+}
+
+struct PlanningPreferences: Codable, Equatable, Sendable {
+    var globalConstraints: [String] = []
+}
+
+struct Reminder: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let kind: ReminderKind
+    let actionID: UUID?
+    let fireDate: Date
+}
+
+struct PlanningAnswer: Codable, Equatable, Sendable {
+    let question: String
+    let answer: String
+}
+
+struct PlanningThread: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let operation: PlanningOperation
+    var seed: String
+    var sourceActionID: UUID?
+    var answers: [PlanningAnswer]
+    let createdAt: Date
+}
+
+struct PlanningQuestion: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let threadID: UUID
+    let prompt: String
+    let options: [String]
+    let missingField: String?
+    let attempt: Int
+}
+
+struct PlanProposal: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    var goal: Goal
+    var milestones: [Milestone]
+    var rationale: String
+    var assumptions: [String]
+    var changes: [String]
+}
+
+struct PendingPlanningOperation: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let operation: PlanningOperation
+    let contextVersion: Int
+    let startedAt: Date
+}
+
+struct PlanningBoundary: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let kind: PlanningBoundaryKind
+    let title: String
+    let message: String
+    let rationale: String
+    let missingInformation: [String]
+    let createdAt: Date
+}
+
+struct GoalArchive: Codable, Equatable, Identifiable, Sendable {
+    var id: UUID { goal.id }
+    var goal: Goal
+    var plan: PlanHorizon?
+    var planHistory: [PlanHorizon]
+    var actions: [PlannedAction]
+    var evidence: [Evidence]
+    var revisions: [PlanningRevision]
+    let archivedAt: Date
 }
 
 struct AppSnapshot: Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 2
+    static let currentSchemaVersion = 3
 
     var schemaVersion = currentSchemaVersion
-    var activeGoal: Goal? = nil
-    var currentAction: NextAction? = nil
-    var pendingSuggestion: ActionSuggestion? = nil
-    var frozenIdeas: [FrozenIdea] = []
-    var receipts: [CompletionReceipt] = []
-    var preferences = Preferences()
+    var contextVersion = 0
+    var activeGoal: Goal?
+    var plan: PlanHorizon?
+    var planHistory: [PlanHorizon] = []
+    var currentAction: PlannedAction?
+    var actionHistory: [PlannedAction] = []
+    var evidence: [Evidence] = []
+    var revisions: [PlanningRevision] = []
+    var archivedGoals: [GoalArchive] = []
+    var inboxIdeas: [InboxIdea] = []
+    var planningThread: PlanningThread?
+    var pendingQuestion: PlanningQuestion?
+    var pendingPlanProposal: PlanProposal?
+    var pendingOperation: PendingPlanningOperation?
+    var boundary: PlanningBoundary?
+    var preferences = PlanningPreferences()
+    var reminder: Reminder?
+    var quietMessage: String?
 
-    static func demo(now: Date = Date()) -> AppSnapshot {
-        let goalID = UUID()
-        let actionID = UUID()
-
-        return AppSnapshot(
-            activeGoal: Goal(
-                id: goalID,
-                title: "为 rustc_codegen_gcc 做出第一份可审阅贡献",
-                why: "用一条真实、很小的开源进展，开始积累远程工作的可信履历。",
-                createdAt: now
-            ),
-            currentAction: NextAction(
-                id: actionID,
-                goalID: goalID,
-                title: "只选一个让你有一点好奇的 issue",
-                instruction: "打开 Issues 页面，只读标题。看到一个愿意继续看的，就停下来。",
-                completionCriteria: "保存一个 issue 链接，并写下一句为什么选它。",
-                whyNow: "这一步不要求看懂源码，也不要求准备纸笔；只为下一次回来留下入口。",
-                estimatedMinutes: 5,
-                resourceURL: URL(string: "https://github.com/rust-lang/rustc_codegen_gcc/issues"),
-                resumeNote: "下次从选中的 issue 描述第一段开始。",
-                status: .ready,
-                deferCount: 0,
-                deferredUntil: nil,
-                stuckNote: nil,
-                createdAt: now,
-                updatedAt: now,
-                openSourceStage: .chooseIssue
-            )
-        )
-    }
-
-    mutating func migrateToCurrentSchema() throws {
-        guard (1...Self.currentSchemaVersion).contains(schemaVersion) else {
-            throw SnapshotValidationError.unsupportedSchema
-        }
-
-        guard schemaVersion < 2 else { return }
-
-        if var action = currentAction, action.openSourceStage == nil {
-            action.openSourceStage = OpenSourceStage.inferred(from: action.title)
-            currentAction = action
-        }
-
-        let fallbackGoalID = activeGoal?.id
-        receipts = receipts.map { receipt in
-            let inferredStage = OpenSourceStage.inferred(from: receipt.title)
-            let recoveredStage: OpenSourceStage?
-            if let existingStage = receipt.openSourceStage {
-                recoveredStage = existingStage
-            } else if inferredStage == .chooseIssue {
-                let linkedIssue = EvidenceRules.specificGitHubIssueURL(in: receipt.outcomeNote)
-                    ?? receipt.resourceURL.flatMap {
-                        EvidenceRules.isSpecificGitHubIssueURL($0) ? $0 : nil
-                    }
-                recoveredStage = linkedIssue == nil ? nil : .chooseIssue
-            } else if let inferredStage,
-                      !receipt.outcomeNote.hasPrefix("旧版本完成记录："),
-                      EvidenceRules.satisfies(receipt.outcomeNote, for: inferredStage) {
-                recoveredStage = inferredStage
-            } else {
-                recoveredStage = nil
-            }
-
-            return CompletionReceipt(
-                id: receipt.id,
-                actionID: receipt.actionID,
-                goalID: receipt.goalID == CompletionReceipt.legacyMissingGoalID
-                    ? (fallbackGoalID ?? receipt.goalID)
-                    : receipt.goalID,
-                title: receipt.title,
-                outcomeNote: receipt.outcomeNote,
-                resourceURL: receipt.resourceURL,
-                resumeNote: receipt.resumeNote,
-                completedAt: receipt.completedAt,
-                openSourceStage: recoveredStage
-            )
-        }
-
-        if var suggestion = pendingSuggestion {
-            if suggestion.origin == .legacyUnknown {
-                if suggestion.replacesActionID != nil {
-                    suggestion.origin = .revision
-                } else {
-                    // Schema 1 cannot distinguish a new-goal suggestion from a
-                    // suggestion prepared after freezing the first action. Keep
-                    // the active goal rather than risk deleting the user's main line.
-                    suggestion.origin = .nextAction
-                }
-            }
-            if suggestion.openSourceStage == nil {
-                suggestion.openSourceStage = OpenSourceStage.inferred(from: suggestion.title)
-            }
-            pendingSuggestion = suggestion
-        }
-
-        schemaVersion = 2
-    }
+    static var empty: AppSnapshot { AppSnapshot() }
 
     mutating func normalize(now: Date) {
         guard var action = currentAction else { return }
@@ -249,6 +249,7 @@ struct AppSnapshot: Codable, Equatable, Sendable {
             action.deferredUntil = nil
             action.updatedAt = now
             currentAction = action
+            reminder = nil
         }
     }
 
@@ -257,62 +258,103 @@ struct AppSnapshot: Codable, Equatable, Sendable {
             throw SnapshotValidationError.unsupportedSchema
         }
 
-        if let action = currentAction {
-            guard let goal = activeGoal, action.goalID == goal.id else {
-                throw SnapshotValidationError.actionDoesNotBelongToActiveGoal
+        if let goal = activeGoal {
+            guard !goal.intent.trimmed.isEmpty else {
+                throw SnapshotValidationError.invalidGoal
             }
-            guard !action.title.trimmed.isEmpty,
+            if goal.status == .active {
+                guard !goal.desiredOutcome.trimmed.isEmpty,
+                      !goal.successCriteria.filter({ !$0.trimmed.isEmpty }).isEmpty else {
+                    throw SnapshotValidationError.invalidGoal
+                }
+            }
+        } else if plan != nil || currentAction != nil || pendingPlanProposal != nil || pendingQuestion != nil {
+            throw SnapshotValidationError.inconsistentState
+        }
+
+        if let plan {
+            guard let goal = activeGoal,
+                  plan.goalID == goal.id,
+                  (2...5).contains(plan.milestones.count),
+                  plan.milestones.allSatisfy({
+                      !$0.outcome.trimmed.isEmpty && !$0.exitCriteria.trimmed.isEmpty
+                  }),
+                  plan.milestones.filter({ $0.status == .active }).count <= 1 else {
+                throw SnapshotValidationError.invalidPlan
+            }
+        }
+
+        if let action = currentAction {
+            guard let goal = activeGoal,
+                  let plan,
+                  action.goalID == goal.id,
+                  action.planID == plan.id,
+                  plan.milestones.contains(where: { $0.id == action.milestoneID }),
                   !action.instruction.trimmed.isEmpty,
-                  !action.completionCriteria.trimmed.isEmpty,
-                  (1...30).contains(action.estimatedMinutes) else {
+                  !action.evidenceRequirement.trimmed.isEmpty,
+                  (5...15).contains(action.estimatedMinutes) else {
                 throw SnapshotValidationError.invalidAction
             }
 
             switch action.status {
             case .ready:
-                guard action.deferredUntil == nil,
-                      pendingSuggestion?.origin != .revision else {
+                guard action.deferredUntil == nil else {
                     throw SnapshotValidationError.inconsistentState
                 }
             case .deferred:
-                guard action.deferredUntil != nil,
-                      pendingSuggestion == nil else {
+                guard action.deferredUntil != nil else {
                     throw SnapshotValidationError.inconsistentState
                 }
-            case .needsRevision:
-                guard let suggestion = pendingSuggestion,
-                      suggestion.origin == .revision,
-                      suggestion.replacesActionID == action.id else {
+            case .paused:
+                guard !action.resumeNote.trimmed.isEmpty else {
                     throw SnapshotValidationError.inconsistentState
                 }
+            case .blocked:
+                guard !(action.blockedReason ?? "").trimmed.isEmpty else {
+                    throw SnapshotValidationError.inconsistentState
+                }
+            case .completed, .superseded, .cancelled:
+                throw SnapshotValidationError.inconsistentState
             }
         }
 
-        if let suggestion = pendingSuggestion {
-            guard let goal = activeGoal, suggestion.goalID == goal.id else {
-                throw SnapshotValidationError.suggestionDoesNotBelongToActiveGoal
+        if let proposal = pendingPlanProposal {
+            guard let goal = activeGoal,
+                  proposal.goal.id == goal.id,
+                  (2...5).contains(proposal.milestones.count),
+                  proposal.milestones.allSatisfy({
+                      !$0.outcome.trimmed.isEmpty && !$0.exitCriteria.trimmed.isEmpty
+                  }) else {
+                throw SnapshotValidationError.invalidPlan
             }
-            guard !suggestion.title.trimmed.isEmpty,
-                  !suggestion.instruction.trimmed.isEmpty,
-                  !suggestion.completionCriteria.trimmed.isEmpty,
-                  (1...30).contains(suggestion.estimatedMinutes) else {
-                throw SnapshotValidationError.invalidSuggestion
-            }
+        }
 
-            switch suggestion.origin {
-            case .newGoal, .nextAction:
-                guard suggestion.replacesActionID == nil,
-                      currentAction == nil else {
-                    throw SnapshotValidationError.inconsistentState
-                }
-            case .revision:
-                guard let action = currentAction,
-                      action.id == suggestion.replacesActionID,
-                      action.status == .needsRevision else {
-                    throw SnapshotValidationError.inconsistentState
-                }
-            case .legacyUnknown:
+        if let question = pendingQuestion {
+            guard let thread = planningThread,
+                  question.threadID == thread.id,
+                  !question.prompt.trimmed.isEmpty,
+                  (1...3).contains(question.attempt) else {
                 throw SnapshotValidationError.inconsistentState
+            }
+        }
+
+        if let pendingOperation {
+            guard pendingOperation.contextVersion <= contextVersion,
+                  planningThread?.operation == pendingOperation.operation else {
+                throw SnapshotValidationError.inconsistentState
+            }
+        }
+
+        if let reminder {
+            switch reminder.kind {
+            case .action:
+                guard reminder.actionID == currentAction?.id else {
+                    throw SnapshotValidationError.inconsistentState
+                }
+            case .planning:
+                guard reminder.actionID == nil else {
+                    throw SnapshotValidationError.inconsistentState
+                }
             }
         }
 
@@ -320,138 +362,249 @@ struct AppSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-extension CompletionReceipt {
-    private enum CodingKeys: String, CodingKey {
-        case id
-        case actionID
-        case goalID
-        case title
-        case outcomeNote
-        case resourceURL
-        case resumeNote
-        case completedAt
-        case openSourceStage
-    }
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        let decodedTitle = try values.decode(String.self, forKey: .title)
-
-        id = try values.decode(UUID.self, forKey: .id)
-        actionID = try values.decode(UUID.self, forKey: .actionID)
-        goalID = try values.decodeIfPresent(UUID.self, forKey: .goalID)
-            ?? Self.legacyMissingGoalID
-        title = decodedTitle
-        outcomeNote = try values.decodeIfPresent(String.self, forKey: .outcomeNote)
-            ?? "旧版本完成记录：\(decodedTitle)"
-        resourceURL = try values.decodeIfPresent(URL.self, forKey: .resourceURL)
-        resumeNote = try values.decodeIfPresent(String.self, forKey: .resumeNote) ?? ""
-        completedAt = try values.decode(Date.self, forKey: .completedAt)
-        openSourceStage = try values.decodeIfPresent(OpenSourceStage.self, forKey: .openSourceStage)
-    }
-}
-
-extension ActionSuggestion {
-    private enum CodingKeys: String, CodingKey {
-        case id
-        case goalID
-        case replacesActionID
-        case origin
-        case title
-        case instruction
-        case completionCriteria
-        case whyNow
-        case estimatedMinutes
-        case resourceURL
-        case resumeNote
-        case openSourceStage
-    }
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        let replacement = try values.decodeIfPresent(UUID.self, forKey: .replacesActionID)
-
-        id = try values.decode(UUID.self, forKey: .id)
-        goalID = try values.decode(UUID.self, forKey: .goalID)
-        replacesActionID = replacement
-        origin = try values.decodeIfPresent(SuggestionOrigin.self, forKey: .origin)
-            ?? .legacyUnknown
-        title = try values.decode(String.self, forKey: .title)
-        instruction = try values.decode(String.self, forKey: .instruction)
-        completionCriteria = try values.decode(String.self, forKey: .completionCriteria)
-        whyNow = try values.decode(String.self, forKey: .whyNow)
-        estimatedMinutes = try values.decode(Int.self, forKey: .estimatedMinutes)
-        resourceURL = try values.decodeIfPresent(URL.self, forKey: .resourceURL)
-        resumeNote = try values.decodeIfPresent(String.self, forKey: .resumeNote) ?? ""
-        openSourceStage = try values.decodeIfPresent(OpenSourceStage.self, forKey: .openSourceStage)
-    }
-}
-
-extension AppSnapshot {
-    private enum CodingKeys: String, CodingKey {
-        case schemaVersion
-        case activeGoal
-        case currentAction
-        case pendingSuggestion
-        case frozenIdeas
-        case receipts
-        case preferences
-    }
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = try values.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
-        activeGoal = try values.decodeIfPresent(Goal.self, forKey: .activeGoal)
-        currentAction = try values.decodeIfPresent(NextAction.self, forKey: .currentAction)
-        pendingSuggestion = try values.decodeIfPresent(ActionSuggestion.self, forKey: .pendingSuggestion)
-        frozenIdeas = try values.decodeIfPresent([FrozenIdea].self, forKey: .frozenIdeas) ?? []
-        receipts = try values.decodeIfPresent([CompletionReceipt].self, forKey: .receipts) ?? []
-        preferences = try values.decodeIfPresent(Preferences.self, forKey: .preferences) ?? Preferences()
-    }
-}
-
 enum SnapshotValidationError: LocalizedError {
     case unsupportedSchema
-    case actionDoesNotBelongToActiveGoal
-    case suggestionDoesNotBelongToActiveGoal
+    case invalidGoal
+    case invalidPlan
     case invalidAction
-    case invalidSuggestion
     case inconsistentState
 
     var errorDescription: String? {
         switch self {
         case .unsupportedSchema:
-            return "这个本地数据版本暂时无法读取。"
-        case .actionDoesNotBelongToActiveGoal:
-            return "当前行动不属于活跃目标。"
-        case .suggestionDoesNotBelongToActiveGoal:
-            return "行动建议不属于活跃目标。"
+            return "这个本地数据版本无法读取。"
+        case .invalidGoal:
+            return "目标缺少可靠规划所需的信息。"
+        case .invalidPlan:
+            return "计划结构不完整。"
         case .invalidAction:
-            return "当前行动缺少可以执行或检验的信息。"
-        case .invalidSuggestion:
-            return "行动建议还不够具体。"
+            return "当前行动不够具体或大小不合适。"
         case .inconsistentState:
-            return "本地行动状态彼此矛盾，Moly 已停止覆盖原文件。"
+            return "本地状态彼此矛盾，Moly 已停止覆盖原文件。"
         }
     }
 }
 
-enum AdjustmentReason: String, Codable, CaseIterable, Sendable {
-    case tooLarge
-    case missingCondition
-    case wrongTime
-    case unclear
-    case custom
+// MARK: - Planner contracts
 
-    var label: String {
+struct GoalContractPayload: Codable, Equatable, Sendable {
+    let intent: String
+    let desiredOutcome: String
+    let successCriteria: [String]
+    let hardConstraints: [String]
+    let why: String?
+    let context: String?
+}
+
+struct MilestonePayload: Codable, Equatable, Sendable {
+    let outcome: String
+    let exitCriteria: String
+}
+
+struct PlanPayload: Codable, Equatable, Sendable {
+    let milestones: [MilestonePayload]
+}
+
+struct ActionPayload: Codable, Equatable, Sendable {
+    let instruction: String
+    let evidenceRequirement: String
+    let estimatedMinutes: Int
+    let whyNow: String
+    let references: [String]?
+    let reminderSuggestion: String?
+}
+
+struct QuestionPayload: Codable, Equatable, Sendable {
+    let prompt: String
+    let options: [String]?
+    let missingField: String?
+}
+
+struct BoundaryPayload: Codable, Equatable, Sendable {
+    let title: String?
+    let message: String
+}
+
+struct CompletionPayload: Codable, Equatable, Sendable {
+    let summary: String
+}
+
+struct PlannerPayload: Codable, Equatable, Sendable {
+    let question: QuestionPayload?
+    let goal: GoalContractPayload?
+    let plan: PlanPayload?
+    let action: ActionPayload?
+    let boundary: BoundaryPayload?
+    let completion: CompletionPayload?
+}
+
+struct PlannerEnvelope: Codable, Equatable, Sendable {
+    let schemaVersion: Int
+    let operation: PlanningOperation
+    let decision: PlanningDecision
+    let rationale: String
+    let assumptions: [String]
+    let missingInformation: [String]
+    let changes: [String]
+    let payload: PlannerPayload
+
+    func validated(for expectedOperation: PlanningOperation) throws -> PlannerEnvelope {
+        guard schemaVersion == 1 else {
+            throw PlannerContractError.unsupportedSchema
+        }
+        guard operation == expectedOperation else {
+            throw PlannerContractError.operationMismatch
+        }
+        guard !rationale.trimmed.isEmpty else {
+            throw PlannerContractError.missingRationale
+        }
+        guard Self.allowedDecisions[operation, default: []].contains(decision) else {
+            throw PlannerContractError.decisionNotAllowed
+        }
+
+        switch decision {
+        case .askQuestion:
+            guard let question = payload.question,
+                  !question.prompt.trimmed.isEmpty else {
+                throw PlannerContractError.invalidQuestion
+            }
+        case .proposePlan, .revisePlan:
+            guard let goal = payload.goal,
+                  !goal.intent.trimmed.isEmpty,
+                  !goal.desiredOutcome.trimmed.isEmpty,
+                  !goal.successCriteria.filter({ !$0.trimmed.isEmpty }).isEmpty,
+                  let plan = payload.plan,
+                  (2...5).contains(plan.milestones.count),
+                  plan.milestones.allSatisfy({
+                      !$0.outcome.trimmed.isEmpty && !$0.exitCriteria.trimmed.isEmpty
+                  }) else {
+                throw PlannerContractError.invalidPlan
+            }
+        case .proposeAction:
+            guard let action = payload.action,
+                  Self.isValidInstruction(action.instruction),
+                  !action.evidenceRequirement.trimmed.isEmpty,
+                  (5...15).contains(action.estimatedMinutes),
+                  !action.whyNow.trimmed.isEmpty else {
+                throw PlannerContractError.invalidAction
+            }
+        case .horizonComplete, .cannotPlan:
+            guard let boundary = payload.boundary,
+                  !boundary.message.trimmed.isEmpty else {
+                throw PlannerContractError.invalidBoundary
+            }
+        case .goalCompleteCandidate:
+            guard let completion = payload.completion,
+                  !completion.summary.trimmed.isEmpty else {
+                throw PlannerContractError.invalidBoundary
+            }
+        }
+
+        return self
+    }
+
+    private static let allowedDecisions: [PlanningOperation: Set<PlanningDecision>] = [
+        .clarifyGoal: [.askQuestion, .proposePlan, .cannotPlan],
+        .createOrRevisePlan: [.askQuestion, .proposePlan, .revisePlan, .cannotPlan],
+        .chooseNextAction: [
+            .askQuestion,
+            .proposeAction,
+            .horizonComplete,
+            .goalCompleteCandidate,
+            .cannotPlan
+        ],
+        .handleFeedback: [.askQuestion, .proposeAction, .revisePlan, .cannotPlan],
+        .assessCompletion: [
+            .askQuestion,
+            .horizonComplete,
+            .goalCompleteCandidate,
+            .cannotPlan
+        ]
+    ]
+
+    private static func isValidInstruction(_ value: String) -> Bool {
+        let instruction = value.trimmed
+        guard !instruction.isEmpty,
+              instruction.count <= 120,
+              !instruction.contains("\n") else {
+            return false
+        }
+
+        let forbiddenPrefixes = ["-", "*", "#", "1.", "1、", "第一步"]
+        return !forbiddenPrefixes.contains(where: { instruction.hasPrefix($0) })
+    }
+}
+
+enum PlannerContractError: LocalizedError {
+    case unsupportedSchema
+    case operationMismatch
+    case missingRationale
+    case decisionNotAllowed
+    case invalidQuestion
+    case invalidPlan
+    case invalidAction
+    case invalidBoundary
+
+    var errorDescription: String? {
         switch self {
-        case .tooLarge: return "行动太大"
-        case .missingCondition: return "缺少条件"
-        case .wrongTime: return "时机不对"
-        case .unclear: return "不知道下一步"
-        case .custom: return "其他"
+        case .unsupportedSchema:
+            return "规划响应版本不受支持。"
+        case .operationMismatch:
+            return "规划响应与当前请求不一致。"
+        case .missingRationale:
+            return "规划响应缺少简短理由。"
+        case .decisionNotAllowed:
+            return "规划器返回了当前流程不允许的决定。"
+        case .invalidQuestion:
+            return "规划问题不完整。"
+        case .invalidPlan:
+            return "规划器返回的阶段结构无效。"
+        case .invalidAction:
+            return "规划器返回的行动不够具体。"
+        case .invalidBoundary:
+            return "规划边界缺少说明。"
         }
     }
+}
+
+struct GoalClarificationContext: Codable, Equatable, Sendable {
+    let intent: String
+    let answers: [PlanningAnswer]
+    let globalConstraints: [String]
+}
+
+struct PlanRevisionContext: Codable, Equatable, Sendable {
+    let goal: Goal
+    let currentPlan: PlanHorizon?
+    let correction: String
+    let answers: [PlanningAnswer]
+    let globalConstraints: [String]
+}
+
+struct NextActionContext: Codable, Equatable, Sendable {
+    let goal: Goal
+    let plan: PlanHorizon
+    let relevantEvidence: [Evidence]
+    let recentActions: [PlannedAction]
+    let answers: [PlanningAnswer]
+    let globalConstraints: [String]
+}
+
+struct FeedbackContext: Codable, Equatable, Sendable {
+    let goal: Goal
+    let plan: PlanHorizon
+    let action: PlannedAction
+    let feedback: String
+    let answers: [PlanningAnswer]
+    let globalConstraints: [String]
+}
+
+struct CompletionContext: Codable, Equatable, Sendable {
+    let goal: Goal
+    let plan: PlanHorizon
+    let evidence: [Evidence]
+    let answers: [PlanningAnswer]
+    let globalConstraints: [String]
 }
 
 extension String {

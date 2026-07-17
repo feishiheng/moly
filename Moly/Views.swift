@@ -1,58 +1,91 @@
 import SwiftUI
+import UniformTypeIdentifiers
+import UIKit
 
 enum MolyTheme {
-    static let paper = Color(red: 0.952, green: 0.944, blue: 0.908)
-    static let paperRaised = Color(red: 0.988, green: 0.982, blue: 0.948)
-    static let ink = Color(red: 0.095, green: 0.108, blue: 0.102)
-    static let muted = Color(red: 0.405, green: 0.410, blue: 0.370)
-    static let moss = Color(red: 0.155, green: 0.355, blue: 0.275)
-    static let mossSoft = Color(red: 0.825, green: 0.865, blue: 0.782)
-    static let lake = Color(red: 0.115, green: 0.310, blue: 0.365)
-    static let amber = Color(red: 0.740, green: 0.500, blue: 0.205)
-    static let clay = Color(red: 0.670, green: 0.270, blue: 0.205)
-    static let mist = Color(red: 0.835, green: 0.880, blue: 0.870)
-    static let line = Color.black.opacity(0.11)
-    static let shadow = Color(red: 0.09, green: 0.11, blue: 0.09).opacity(0.10)
+    static let background = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.055, green: 0.060, blue: 0.057, alpha: 1)
+            : UIColor(red: 0.965, green: 0.958, blue: 0.925, alpha: 1)
+    })
+    static let surface = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.095, green: 0.102, blue: 0.098, alpha: 1)
+            : UIColor(red: 0.995, green: 0.990, blue: 0.965, alpha: 1)
+    })
+    static let ink = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.925, green: 0.925, blue: 0.900, alpha: 1)
+            : UIColor(red: 0.080, green: 0.090, blue: 0.084, alpha: 1)
+    })
+    static let muted = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.620, green: 0.635, blue: 0.620, alpha: 1)
+            : UIColor(red: 0.385, green: 0.400, blue: 0.370, alpha: 1)
+    })
+    static let green = Color(red: 0.105, green: 0.350, blue: 0.245)
+    static let blue = Color(red: 0.130, green: 0.310, blue: 0.410)
+    static let amber = Color(red: 0.725, green: 0.475, blue: 0.170)
+    static let warning = Color(red: 0.650, green: 0.245, blue: 0.205)
+    static let line = Color.primary.opacity(0.13)
     static let radius: CGFloat = 8
 }
 
 struct AppRootView: View {
     @EnvironmentObject private var store: AppStore
+    @State private var showQuickCapture = false
+    @State private var showKeySetup = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
-            MolyWorkbenchBackground()
+            MolyBackground()
 
-            if !store.isLoaded {
-                ProgressView()
-                    .tint(MolyTheme.moss)
-                    .accessibilityLabel("正在读取本地状态")
-            } else if store.persistenceBlocked {
-                PersistenceBlockedView()
-            } else if store.activeGoal == nil {
-                GoalSetupView()
-            } else if let suggestion = store.pendingSuggestion {
-                SuggestionConfirmView(suggestion: suggestion)
-                    .id(suggestion.id)
-            } else if let action = store.currentAction {
-                if action.status == .deferred,
-                   let until = action.deferredUntil,
-                   until > Date() {
-                    RestView(deferredAction: action)
+            Group {
+                if !store.isLoaded {
+                    ProgressView()
+                        .accessibilityLabel("正在读取本地状态")
+                } else if store.persistenceBlocked {
+                    PersistenceBlockedView()
+                } else if !store.hasAPIKey && !store.hasOfflineData {
+                    KeySetupView()
+                } else if store.isPlanning {
+                    PlanningLoadingView(title: store.planningStatusText)
+                } else if store.snapshot.pendingOperation != nil {
+                    InterruptedPlanningView()
+                } else if let question = store.pendingQuestion {
+                    ClarificationView(question: question)
+                        .id(question.id)
+                } else if let proposal = store.pendingPlanProposal {
+                    PlanConfirmationView(proposal: proposal)
+                        .id(proposal.id)
+                } else if let boundary = store.snapshot.boundary {
+                    PlanningBoundaryView(boundary: boundary)
+                        .id(boundary.id)
+                } else if store.activeGoal?.status == .draft {
+                    GoalInputView(initialIntent: store.activeGoal?.intent ?? "")
+                } else if store.activeGoal == nil {
+                    GoalInputView(initialIntent: "")
+                } else if let action = store.currentAction {
+                    switch action.status {
+                    case .deferred, .paused:
+                        ResumeActionView(action: action)
+                    case .ready:
+                        CurrentActionView(action: action)
+                    case .blocked, .completed, .superseded, .cancelled:
+                        QuietStateView()
+                    }
                 } else {
-                    CurrentActionView(action: action)
+                    QuietStateView()
                 }
-            } else {
-                RestView(deferredAction: nil)
             }
         }
+        .tint(MolyTheme.green)
         .allowsHitTesting(!store.isSaving)
-        .tint(MolyTheme.moss)
         .overlay(alignment: .top) {
             if store.isSaving {
                 ProgressView()
                     .controlSize(.small)
-                    .tint(MolyTheme.moss)
                     .padding(.top, 8)
                     .accessibilityLabel("正在保存")
             }
@@ -64,244 +97,530 @@ struct AppRootView: View {
                     .foregroundStyle(MolyTheme.ink)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(MolyTheme.mossSoft, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: MolyTheme.radius)
-                            .stroke(MolyTheme.moss.opacity(0.18), lineWidth: 1)
-                    )
+                    .padding(.vertical, 12)
+                    .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+                    .molyStroke()
                     .padding(.horizontal, 24)
                     .padding(.bottom, 18)
                     .onTapGesture { store.dismissNotice() }
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityHint("轻点关闭")
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .onAppear {
+                        UIAccessibility.post(notification: .announcement, argument: notice)
+                    }
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: .bottom).combined(with: .opacity)
+                    )
             }
         }
-        .animation(.easeOut(duration: 0.2), value: store.notice)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: store.notice)
         .alert(
-            "本地状态需要处理",
+            "Moly",
             isPresented: Binding(
                 get: { store.errorMessage != nil },
                 set: { if !$0 { store.dismissError() } }
             )
         ) {
+            if store.errorOffersKeyReconfiguration {
+                Button("重新连接") {
+                    store.dismissError()
+                    showKeySetup = true
+                }
+            }
             Button("知道了") { store.dismissError() }
         } message: {
             Text(store.errorMessage ?? "未知错误")
         }
-    }
-}
-
-struct PersistenceBlockedView: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Spacer()
-            MolyStatusPill(
-                icon: "externaldrive.badge.exclamationmark",
-                title: "需要处理本地文件",
-                tone: MolyTheme.clay
-            )
-            MolyPanel(spacing: 16) {
-                Text("本地状态没有被覆盖")
-                    .font(.system(size: 34, weight: .semibold, design: .serif))
-                    .foregroundStyle(MolyTheme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Moly 无法读取现有文件，因此停在这里，而不是展示一份看似真实的示例任务。原文件仍保留在 Application Support 中。")
-                    .font(.title3)
-                    .foregroundStyle(MolyTheme.muted)
-                    .lineSpacing(6)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            MolyQuietNote(text: "原型阶段可先导出文件排查；若不需要保留数据，删除并重新安装 App 即可重置。")
-            Spacer()
+        .onReceive(NotificationCenter.default.publisher(for: .molyCaptureIdea)) { _ in
+            showQuickCapture = true
         }
-        .padding(20)
-        .frame(maxWidth: 640)
-        .frame(maxWidth: .infinity)
-        .background(MolyWorkbenchBackground())
+        .task {
+            // 冷启动经图标快捷操作进入时，等本地状态加载完成后再打开捕获页。
+            await store.load()
+            if MolyAppDelegate.consumeColdStartCaptureRequest() {
+                showQuickCapture = true
+            }
+        }
+        .sheet(isPresented: $showQuickCapture) {
+            CaptureIdeaView()
+        }
+        .sheet(isPresented: $showKeySetup) {
+            KeySetupView(showsClose: true)
+        }
     }
 }
 
-struct GoalSetupView: View {
+struct KeySetupView: View {
     @EnvironmentObject private var store: AppStore
-    @State private var title = ""
-    @State private var why = ""
+    @Environment(\.dismiss) private var dismiss
+    var showsClose = false
+    @State private var key = ""
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                Spacer(minLength: 36)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    Spacer(minLength: 64)
 
-                MolyStatusPill(icon: "leaf", title: "本地原型", tone: MolyTheme.lake)
+                    Text("Moly")
+                        .font(.system(.largeTitle, design: .serif, weight: .bold))
+                        .foregroundStyle(MolyTheme.ink)
 
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("先留下一条主线")
-                        .font(.system(size: 40, weight: .semibold, design: .serif))
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("连接 DeepSeek")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(MolyTheme.ink)
+                        Text("规划内容会发送给 DeepSeek；API Key 只保存在这台 iPhone 的 Keychain 中。")
+                            .font(.body)
+                            .foregroundStyle(MolyTheme.muted)
+                            .lineSpacing(5)
+                    }
+
+                    SecureField("DeepSeek API Key", text: $key)
+                        .textContentType(.password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.body.monospaced())
+                        .molyInputSurface()
+
+                    Button {
+                        Task {
+                            await store.connectAPIKey(key)
+                            if store.hasAPIKey, showsClose { dismiss() }
+                        }
+                    } label: {
+                        if store.isConnectingKey {
+                            ProgressView().tint(.white)
+                        } else {
+                            Label("连接", systemImage: "link")
+                        }
+                    }
+                    .buttonStyle(MolyPrimaryButtonStyle())
+                    .disabled(key.trimmed.isEmpty || store.isConnectingKey)
+                    .opacity(key.trimmed.isEmpty ? 0.45 : 1)
+
+                    Link(destination: URL(string: "https://platform.deepseek.com/api_keys")!) {
+                        Label("获取 API Key", systemImage: "arrow.up.right")
+                            .font(.body.weight(.medium))
+                    }
+                    .foregroundStyle(MolyTheme.blue)
+
+                    Spacer(minLength: 40)
+                }
+                .padding(.horizontal, 24)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
+            }
+            .background(MolyBackground())
+            .toolbar {
+                if showsClose {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { dismiss() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct GoalInputView: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var intent: String
+    @State private var showMenu = false
+    @FocusState private var isFocused: Bool
+
+    init(initialIntent: String) {
+        _intent = State(initialValue: initialIntent)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    Spacer(minLength: 32)
+
+                    Text("你现在真正想推进什么？")
+                        .font(.system(.largeTitle, design: .serif, weight: .semibold))
                         .foregroundStyle(MolyTheme.ink)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Text("不需要先做完整计划。写下你真正想推进的一件事，Moly 只会准备一个很小的开始。")
-                        .font(.body)
-                        .foregroundStyle(MolyTheme.muted)
-                        .lineSpacing(5)
+                    ZStack(alignment: .topLeading) {
+                        TextEditor(text: $intent)
+                            .font(.title3)
+                            .scrollContentBackground(.hidden)
+                            .focused($isFocused)
+                            .frame(minHeight: 190, maxHeight: 280)
+                            .padding(12)
+                            .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: MolyTheme.radius)
+                                    .stroke(isFocused ? MolyTheme.green : MolyTheme.line, lineWidth: 1)
+                            }
+                        if intent.isEmpty {
+                            Text("写下真实意图")
+                                .foregroundStyle(MolyTheme.muted.opacity(0.7))
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 20)
+                                .allowsHitTesting(false)
+                        }
+                    }
+
+                    Button {
+                        Task { await store.beginGoal(intent) }
+                    } label: {
+                        Label("开始规划", systemImage: "arrow.right")
+                    }
+                    .buttonStyle(MolyPrimaryButtonStyle())
+                    .disabled(intent.trimmed.isEmpty)
+                    .opacity(intent.trimmed.isEmpty ? 0.45 : 1)
+
+                    Spacer(minLength: 32)
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 620)
+                .frame(maxWidth: .infinity)
+            }
+            .background(MolyBackground())
+            .onAppear { isFocused = true }
+            .navigationTitle("Moly")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showMenu = true } label: {
+                        Image(systemName: "line.3.horizontal")
+                    }
+                    .accessibilityLabel("菜单")
+                }
+            }
+            .sheet(isPresented: $showMenu) { MenuView() }
+        }
+    }
+}
+
+struct ClarificationView: View {
+    @EnvironmentObject private var store: AppStore
+    let question: PlanningQuestion
+    @State private var answer = ""
+    @State private var showMenu = false
+    @FocusState private var isAnswerFocused: Bool
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    Text("问题 \(question.attempt) / 3")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(MolyTheme.blue)
+                        .padding(.top, 32)
+
+                    Text(question.prompt)
+                        .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                        .foregroundStyle(MolyTheme.ink)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if !question.options.isEmpty {
+                        VStack(spacing: 10) {
+                            ForEach(question.options, id: \.self) { option in
+                                Button(option) {
+                                    Task { await store.answerQuestion(option) }
+                                }
+                                .buttonStyle(MolyOptionButtonStyle())
+                            }
+                        }
+
+                        Text("以上都不是？写下自己的回答")
+                            .font(.caption)
+                            .foregroundStyle(MolyTheme.muted)
+                    }
+
+                    TextField("写下回答", text: $answer, axis: .vertical)
+                        .lineLimit(3...7)
+                        .focused($isAnswerFocused)
+                        .molyInputSurface()
+
+                    Button {
+                        Task { await store.answerQuestion(answer) }
+                    } label: {
+                        Label("继续", systemImage: "arrow.right")
+                    }
+                    .buttonStyle(MolyPrimaryButtonStyle())
+                    .disabled(answer.trimmed.isEmpty)
+                    .opacity(answer.trimmed.isEmpty ? 0.45 : 1)
+
+                    if store.activeGoal?.status == .draft {
+                        Button("保存为想法") {
+                            Task { await store.saveDraftAsIdea() }
+                        }
+                        .buttonStyle(MolySecondaryButtonStyle())
+                    }
                 }
-
-                MolyPanel(spacing: 18) {
-                    MolyFieldLabel("我想推进")
-                    TextField("例如：为一个开源项目做贡献", text: $title, axis: .vertical)
-                        .font(.title3)
-                        .lineLimit(2...4)
-                        .molyInput()
-
-                    MolyFieldLabel("为什么值得做（可选）")
-                    TextField("留给未来犹豫时的自己", text: $why, axis: .vertical)
-                        .lineLimit(2...4)
-                        .molyInput()
+                .padding(.horizontal, 24)
+                .padding(.bottom, 36)
+                .frame(maxWidth: 620)
+                .frame(maxWidth: .infinity)
+            }
+            .background(MolyBackground())
+            .onAppear {
+                // 有选项时点选项即可，不抢键盘。
+                if question.options.isEmpty { isAnswerFocused = true }
+            }
+            .navigationTitle("澄清目标")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showMenu = true } label: {
+                        Image(systemName: "line.3.horizontal")
+                    }
+                    .accessibilityLabel("菜单")
                 }
+            }
+            .sheet(isPresented: $showMenu) { MenuView() }
+        }
+    }
+}
 
+struct PlanConfirmationView: View {
+    @EnvironmentObject private var store: AppStore
+    let proposal: PlanProposal
+    @State private var showCorrection = false
+    @State private var showMenu = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    Text("确认方向")
+                        .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                        .foregroundStyle(MolyTheme.ink)
+                        .padding(.top, 26)
+
+                    PlanSection(title: "目标", text: proposal.goal.desiredOutcome)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        MolySectionTitle("成功标准")
+                        ForEach(proposal.goal.successCriteria, id: \.self) { criterion in
+                            Label(criterion, systemImage: "checkmark.circle")
+                                .foregroundStyle(MolyTheme.ink)
+                        }
+                    }
+
+                    if !proposal.goal.hardConstraints.isEmpty || !proposal.assumptions.isEmpty {
+                        Divider().overlay(MolyTheme.line)
+                        VStack(alignment: .leading, spacing: 12) {
+                            MolySectionTitle("约束与假设")
+                            ForEach(proposal.goal.hardConstraints, id: \.self) { item in
+                                Label(item, systemImage: "lock")
+                            }
+                            ForEach(proposal.assumptions, id: \.self) { item in
+                                Label(item, systemImage: "questionmark.circle")
+                            }
+                        }
+                        .foregroundStyle(MolyTheme.ink)
+                    }
+
+                    Divider().overlay(MolyTheme.line)
+
+                    VStack(alignment: .leading, spacing: 18) {
+                        MolySectionTitle("阶段方向")
+                        ForEach(Array(proposal.milestones.enumerated()), id: \.element.id) { index, milestone in
+                            HStack(alignment: .top, spacing: 14) {
+                                Text("\(index + 1)")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 26, height: 26)
+                                    .background(index == 0 ? MolyTheme.green : MolyTheme.muted)
+                                    .clipShape(Circle())
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(milestone.outcome)
+                                        .font(.body.weight(.semibold))
+                                    Text(milestone.exitCriteria)
+                                        .font(.subheadline)
+                                        .foregroundStyle(MolyTheme.muted)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider().overlay(MolyTheme.line)
+                    PlanSection(title: "规划理由", text: proposal.rationale)
+
+                    Button {
+                        Task { await store.confirmPlan() }
+                    } label: {
+                        Label("确认方向", systemImage: "checkmark")
+                    }
+                    .buttonStyle(MolyPrimaryButtonStyle())
+
+                    Button("指出一处错误") { showCorrection = true }
+                        .buttonStyle(MolySecondaryButtonStyle())
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 40)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
+            }
+            .background(MolyBackground())
+            .navigationTitle("计划")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showMenu = true } label: {
+                        Image(systemName: "line.3.horizontal")
+                    }
+                    .accessibilityLabel("菜单")
+                }
+            }
+            .sheet(isPresented: $showCorrection) {
+                PlanningCorrectionView()
+                    .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showMenu) { MenuView() }
+        }
+    }
+}
+
+struct PlanningLoadingView: View {
+    @EnvironmentObject private var store: AppStore
+    let title: String
+
+    var body: some View {
+        VStack(spacing: 22) {
+            ProgressView()
+                .controlSize(.large)
+                .tint(MolyTheme.green)
+            Text(title)
+                .font(.system(.title2, design: .serif, weight: .semibold))
+                .foregroundStyle(MolyTheme.ink)
+            Text("深度思考中，可能需要半分钟左右。")
+                .font(.footnote)
+                .foregroundStyle(MolyTheme.muted)
+            Button("取消") { store.cancelPlanning() }
+                .buttonStyle(MolySecondaryButtonStyle())
+                .frame(maxWidth: 220)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(MolyBackground())
+    }
+}
+
+struct InterruptedPlanningView: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var showKeySetup = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            Spacer()
+            Image(systemName: "arrow.clockwise.circle")
+                .font(.system(size: 34))
+                .foregroundStyle(MolyTheme.amber)
+            Text("上次规划未完成")
+                .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                .foregroundStyle(MolyTheme.ink)
+            Text("已输入的内容仍在本机。")
+                .foregroundStyle(MolyTheme.muted)
+
+            if store.hasAPIKey {
                 Button {
-                    Task { await store.createGoal(title: title, why: why) }
+                    Task { await store.retryPendingPlanning() }
                 } label: {
-                    Label("生成一个很小的下一步", systemImage: "arrow.right")
+                    Label("继续", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(MolyPrimaryButtonStyle())
-                .disabled(title.trimmed.isEmpty)
-                .opacity(title.trimmed.isEmpty ? 0.45 : 1)
-
-                MolyQuietNote(text: "你的文字只保存在本机；这里不需要账号、服务器或真实 AI 调用。")
-                    .padding(.bottom, 36)
+            } else {
+                Button("重新连接 DeepSeek") { showKeySetup = true }
+                    .buttonStyle(MolyPrimaryButtonStyle())
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 40)
-            .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity)
+
+            Button("取消这次规划") {
+                Task { await store.abandonPendingPlanning() }
+            }
+            .buttonStyle(MolySecondaryButtonStyle())
+            Spacer()
         }
-        .background(MolyWorkbenchBackground())
+        .padding(24)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+        .background(MolyBackground())
+        .sheet(isPresented: $showKeySetup) {
+            KeySetupView(showsClose: true)
+        }
     }
 }
 
 private enum ActionSheet: String, Identifiable {
     case menu
     case detail
-    case complete
-    case deferAction
-    case adjust
+    case result
+    case later
     case stuck
 
     var id: String { rawValue }
 }
 
 struct CurrentActionView: View {
-    @EnvironmentObject private var store: AppStore
-    let action: NextAction
+    let action: PlannedAction
     @State private var sheet: ActionSheet?
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    MolyStatusPill(
-                        icon: "scope",
-                        title: "现在只做这一件事",
-                        tone: MolyTheme.moss
-                    )
-                    .padding(.top, 30)
-
-                    MolyPanel(spacing: 20) {
-                        Text(action.title)
-                            .font(.system(size: 34, weight: .semibold, design: .serif))
-                            .foregroundStyle(MolyTheme.ink)
-                            .lineSpacing(2)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Text(action.instruction)
-                            .font(.title3)
-                            .foregroundStyle(MolyTheme.ink.opacity(0.84))
-                            .lineSpacing(7)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        HStack(spacing: 10) {
-                            MolyMetricPill(
-                                icon: "hourglass",
-                                text: "约 \(action.estimatedMinutes) 分钟"
-                            )
-                            if action.openSourceStage != nil {
-                                MolyMetricPill(icon: "link", text: "需要证据")
-                            }
-                        }
-                    }
-
-                    MolyPanel(spacing: 12) {
-                        MolyFieldLabel("完成标准")
-                        Text(action.completionCriteria)
-                            .font(.body)
-                            .foregroundStyle(MolyTheme.ink)
-                            .lineSpacing(5)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    if let url = action.resourceURL {
-                        Link(destination: url) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "arrow.up.right.square")
-                                Text("打开材料")
-                                Spacer()
-                                Text(url.host ?? "外部链接")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(MolyTheme.muted)
-                            }
-                            .font(.body.weight(.semibold))
-                        }
-                        .buttonStyle(MolyMenuRowButtonStyle())
-                        .accessibilityHint("在浏览器中打开行动材料")
-                    }
-
-                    MolyQuietNote(text: "没有失败，也没有欠下任务。你只是在告诉 Moly 现在发生了什么。")
-                        .padding(.top, 4)
-                        .padding(.bottom, 138)
+            GeometryReader { proxy in
+                ScrollView {
+                    Text(action.instruction)
+                        .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                        .foregroundStyle(MolyTheme.ink)
+                        .lineSpacing(7)
+                        .frame(maxWidth: 620, alignment: .leading)
+                        .frame(minHeight: max(320, proxy.size.height * 0.68), alignment: .center)
+                        .padding(.horizontal, 28)
+                        .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 20)
-                .frame(maxWidth: 640)
-                .frame(maxWidth: .infinity)
             }
-            .background(MolyWorkbenchBackground())
+            .background(MolyBackground())
             .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 10) {
-                    Button {
-                        sheet = .complete
-                    } label: {
-                        Label("完成", systemImage: "checkmark")
+                VStack(spacing: 12) {
+                    Button { sheet = .result } label: {
+                        Label("记录结果", systemImage: "checkmark")
                     }
                     .buttonStyle(MolyPrimaryButtonStyle())
 
-                    HStack(spacing: 10) {
-                        Button {
-                            sheet = action.deferCount == 0 ? .deferAction : .adjust
-                        } label: {
-                            Label("不合适", systemImage: "clock")
+                    HStack(spacing: 12) {
+                        Button { sheet = .later } label: {
+                            VStack(spacing: 3) {
+                                Image(systemName: "clock")
+                                Text("稍后")
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 48)
                         }
-                        .buttonStyle(MolySecondaryButtonStyle())
+                        .buttonStyle(MolyIconButtonStyle())
+                        .accessibilityLabel("稍后")
+                        .help("稍后")
 
-                        Button {
-                            sheet = .stuck
-                        } label: {
-                            Label("卡住", systemImage: "exclamationmark.bubble")
+                        Button { sheet = .stuck } label: {
+                            VStack(spacing: 3) {
+                                Image(systemName: "exclamationmark.bubble")
+                                Text("卡住")
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 48)
                         }
-                        .buttonStyle(MolySecondaryButtonStyle())
+                        .buttonStyle(MolyWarningIconButtonStyle())
+                        .accessibilityLabel("卡住")
+                        .help("卡住")
                     }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
                 .padding(.bottom, 10)
-                .background(.thinMaterial)
+                .background(.regularMaterial)
                 .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(MolyTheme.line)
-                        .frame(height: 1)
+                    Rectangle().fill(MolyTheme.line).frame(height: 1)
                 }
             }
+            .navigationTitle("Moly")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { sheet = .menu } label: {
@@ -309,7 +628,6 @@ struct CurrentActionView: View {
                     }
                     .accessibilityLabel("菜单")
                 }
-
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { sheet = .detail } label: {
                         Image(systemName: "info.circle")
@@ -317,342 +635,331 @@ struct CurrentActionView: View {
                     .accessibilityLabel("行动详情")
                 }
             }
-            .toolbarBackground(MolyTheme.paper, for: .navigationBar)
-            .sheet(item: $sheet) { activeSheet in
-                switch activeSheet {
+            .sheet(item: $sheet) { item in
+                switch item {
                 case .menu:
                     MenuView()
                 case .detail:
                     ActionDetailView(action: action)
-                case .complete:
-                    CompletionEvidenceView(action: action) { note in
-                        sheet = nil
-                        Task { await store.completeCurrentAction(outcomeNote: note) }
-                    }
-                    .presentationDetents([.medium, .large])
-                case .deferAction:
-                    DeferOptionsView { date in
-                        sheet = nil
-                        Task { await store.deferCurrentAction(until: date) }
-                    }
-                    .presentationDetents([.medium])
-                case .adjust:
-                    AdjustmentView(
-                        title: "这一步哪里不合适？",
-                        first: ("行动太大", AdjustmentReason.tooLarge),
-                        second: ("缺少条件", AdjustmentReason.missingCondition),
-                        thirdLabel: "时机不对",
-                        onReason: { reason, note in
-                            sheet = nil
-                            Task { await store.requestRevision(reason: reason, note: note) }
-                        },
-                        onThird: {
-                            sheet = nil
-                            Task { await store.freezeCurrentAction(reason: "时机不对") }
-                        }
-                    )
-                    .presentationDetents([.medium, .large])
+                case .result:
+                    ResultEntryView(action: action)
+                        .presentationDetents([.large])
+                case .later:
+                    LaterView(action: action)
+                        .presentationDetents([.large])
                 case .stuck:
-                    AdjustmentView(
-                        title: "卡在了哪里？",
-                        first: ("看不懂", AdjustmentReason.tooLarge),
-                        second: ("缺少材料", AdjustmentReason.missingCondition),
-                        thirdLabel: "不知道下一步",
-                        onReason: { reason, note in
-                            sheet = nil
-                            Task { await store.markStuck(reason: reason, note: note) }
-                        },
-                        onThird: {
-                            sheet = nil
-                            Task { await store.markStuck(reason: .unclear) }
-                        }
-                    )
-                    .presentationDetents([.medium, .large])
+                    StuckView()
+                        .presentationDetents([.medium, .large])
                 }
             }
         }
     }
 }
 
-struct CompletionEvidenceView: View {
+struct ResultEntryView: View {
+    @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
-    let action: NextAction
-    let onComplete: (String) -> Void
-    @State private var note = ""
-
-    private var canComplete: Bool {
-        EvidenceRules.satisfies(note, for: action.openSourceStage)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            MolyStatusPill(icon: "tray.and.arrow.down", title: "完成证据", tone: MolyTheme.lake)
-
-            Text("把入口留给下次")
-                .font(.system(size: 30, weight: .semibold, design: .serif))
-                .foregroundStyle(MolyTheme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text(action.completionCriteria)
-                .font(.body)
-                .foregroundStyle(MolyTheme.muted)
-                .lineSpacing(5)
-                .fixedSize(horizontal: false, vertical: true)
-
-            TextEditor(text: $note)
-                .font(.body)
-                .scrollContentBackground(.hidden)
-                .padding(12)
-                .frame(minHeight: 130)
-                .background(MolyTheme.paperRaised, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: MolyTheme.radius)
-                        .stroke(MolyTheme.line, lineWidth: 1)
-                )
-                .overlay(alignment: .topLeading) {
-                    if note.isEmpty {
-                        Text("粘贴链接，或写一句结果")
-                            .foregroundStyle(MolyTheme.muted.opacity(0.7))
-                            .padding(.horizontal, 17)
-                            .padding(.vertical, 20)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .accessibilityLabel("完成结果或下次入口")
-
-            Button {
-                onComplete(note)
-                dismiss()
-            } label: {
-                Label("确认完成", systemImage: "checkmark")
-            }
-            .buttonStyle(MolyPrimaryButtonStyle())
-            .disabled(!canComplete)
-            .opacity(canComplete ? 1 : 0.45)
-
-            MolyQuietNote(text: action.openSourceStage == .chooseIssue
-                ? "粘贴具体的 GitHub issue 链接，再写一句为什么选它。"
-                : "只需要一行。它用于生成下一步，不会成为新的任务列表。")
-
-            Spacer()
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(MolyWorkbenchBackground())
-    }
-}
-
-struct RestView: View {
-    @EnvironmentObject private var store: AppStore
-    let deferredAction: NextAction?
-    @State private var showMenu = false
-    @State private var showCapture = false
-    @State private var showDetail = false
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 22) {
-                Spacer(minLength: 42)
-
-                if let action = deferredAction {
-                    MolyStatusPill(icon: "clock", title: "已放回稍后", tone: MolyTheme.amber)
-
-                    MolyPanel(spacing: 16) {
-                        Text("主线还在这里")
-                            .font(.system(size: 36, weight: .semibold, design: .serif))
-                            .foregroundStyle(MolyTheme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        if let until = action.deferredUntil {
-                            Text("这一步已放到 \(until.formatted(date: .omitted, time: .shortened))。现在不需要盯着它。")
-                                .font(.title3)
-                                .foregroundStyle(MolyTheme.muted)
-                                .lineSpacing(6)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    Button {
-                        Task { await store.resumeCurrentAction() }
-                    } label: {
-                        Label("现在继续", systemImage: "play")
-                    }
-                    .buttonStyle(MolyPrimaryButtonStyle())
-                } else {
-                    MolyStatusPill(icon: "checkmark", title: "安静状态", tone: MolyTheme.moss)
-
-                    MolyPanel(spacing: 16) {
-                        Text(store.latestReceipt == nil ? "现在没有需要做的事" : "已经留下进展")
-                            .font(.system(size: 36, weight: .semibold, design: .serif))
-                            .foregroundStyle(MolyTheme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        if let receipt = store.latestReceipt {
-                            Text("“\(receipt.title)”已经完成。先让这件事安静地结束，不必马上领取下一项。")
-                                .font(.title3)
-                                .foregroundStyle(MolyTheme.muted)
-                                .lineSpacing(6)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            Text("休息也是一个完整状态。Moly 不会用低价值任务填满空闲。")
-                                .font(.title3)
-                                .foregroundStyle(MolyTheme.muted)
-                                .lineSpacing(6)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    Button {
-                        Task { await store.prepareNextAction() }
-                    } label: {
-                        Label("准备一个很小的下一步", systemImage: "arrow.right")
-                    }
-                    .buttonStyle(MolyPrimaryButtonStyle())
-
-                    Button {
-                        showCapture = true
-                    } label: {
-                        Label("只捕获一个想法", systemImage: "plus")
-                    }
-                    .buttonStyle(MolySecondaryButtonStyle())
-                }
-
-                Spacer()
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 24)
-            .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity)
-            .background(MolyWorkbenchBackground())
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showMenu = true } label: {
-                        Image(systemName: "line.3.horizontal")
-                    }
-                    .accessibilityLabel("菜单")
-                }
-
-                if deferredAction != nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { showDetail = true } label: {
-                            Image(systemName: "info.circle")
-                        }
-                        .accessibilityLabel("行动详情")
-                    }
-                }
-            }
-            .toolbarBackground(MolyTheme.paper, for: .navigationBar)
-            .sheet(isPresented: $showMenu) { MenuView() }
-            .sheet(isPresented: $showCapture) { CaptureIdeaView() }
-            .sheet(isPresented: $showDetail) {
-                if let deferredAction {
-                    ActionDetailView(action: deferredAction)
-                }
-            }
-            .task(id: deferredAction?.deferredUntil) {
-                guard let until = deferredAction?.deferredUntil else { return }
-                let delay = until.timeIntervalSinceNow
-                if delay > 0 {
-                    let nanoseconds = UInt64(min(delay, 86_400) * 1_000_000_000)
-                    try? await Task.sleep(nanoseconds: nanoseconds)
-                }
-                guard !Task.isCancelled else { return }
-                await store.refreshForForeground()
-            }
-        }
-    }
-}
-
-struct SuggestionConfirmView: View {
-    @EnvironmentObject private var store: AppStore
-    let suggestion: ActionSuggestion
-    @State private var title: String
-    @State private var instruction: String
-    @State private var criteria: String
-    @State private var minutes: Int
-    @State private var showMenu = false
-
-    init(suggestion: ActionSuggestion) {
-        self.suggestion = suggestion
-        _title = State(initialValue: suggestion.title)
-        _instruction = State(initialValue: suggestion.instruction)
-        _criteria = State(initialValue: suggestion.completionCriteria)
-        _minutes = State(initialValue: suggestion.estimatedMinutes)
-    }
+    let action: PlannedAction
+    @State private var summary = ""
+    @State private var references = ""
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    MolyStatusPill(
-                        icon: "wand.and.stars",
-                        title: "离线建议 · 需要确认",
-                        tone: MolyTheme.amber
-                    )
-                    .padding(.top, 26)
+                VStack(alignment: .leading, spacing: 22) {
+                    PlanSection(title: "需要留下", text: action.evidenceRequirement)
 
-                    Text("这个大小可以开始吗？")
-                        .font(.system(size: 34, weight: .semibold, design: .serif))
-                        .foregroundStyle(MolyTheme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 9) {
+                        MolySectionTitle("真实结果")
+                        TextEditor(text: $summary)
+                            .font(.body)
+                            .scrollContentBackground(.hidden)
+                            .frame(minHeight: 150)
+                            .padding(12)
+                            .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+                            .molyStroke()
+                    }
 
-                    MolyPanel(spacing: 16) {
-                        MolyFieldLabel("行动")
-                        TextField("行动标题", text: $title, axis: .vertical)
-                            .lineLimit(2...4)
-                            .molyInput()
-
-                        MolyFieldLabel("只需要怎么做")
-                        TextField("行动说明", text: $instruction, axis: .vertical)
-                            .lineLimit(2...5)
-                            .molyInput()
-
-                        MolyFieldLabel("怎样算完成")
-                        TextField("完成标准", text: $criteria, axis: .vertical)
-                            .lineLimit(2...5)
-                            .molyInput()
-
-                        HStack {
-                            Label("预计 \(minutes) 分钟", systemImage: "timer")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(MolyTheme.ink)
-                            Spacer()
-                            Stepper("预计用时", value: $minutes, in: 1...30)
-                                .labelsHidden()
-                        }
-                        .padding(.vertical, 4)
+                    VStack(alignment: .leading, spacing: 9) {
+                        MolySectionTitle("引用（可选，每行一个）")
+                        TextField("URL、文件路径或其他标识", text: $references, axis: .vertical)
+                            .lineLimit(2...6)
+                            .molyInputSurface()
                     }
 
                     Button {
+                        let items = references
+                            .split(whereSeparator: \.isNewline)
+                            .map(String.init)
                         Task {
-                            await store.acceptSuggestion(
-                                title: title,
-                                instruction: instruction,
-                                completionCriteria: criteria,
-                                estimatedMinutes: minutes
-                            )
+                            // 保存失败时保留已写内容，原地展示错误。
+                            if await store.recordResult(summary: summary, references: items) {
+                                dismiss()
+                            }
                         }
                     } label: {
-                        Label("接受这个下一步", systemImage: "checkmark")
+                        Label("保存结果", systemImage: "checkmark")
                     }
                     .buttonStyle(MolyPrimaryButtonStyle())
-                    .disabled(title.trimmed.isEmpty || instruction.trimmed.isEmpty || criteria.trimmed.isEmpty)
-
-                    Button {
-                        Task { await store.freezePendingSuggestion() }
-                    } label: {
-                        Label("继续冻结", systemImage: "archivebox")
-                    }
-                    .buttonStyle(MolySecondaryButtonStyle())
-
-                    MolyQuietNote(text: "这不是 AI 判断，也不会自动启用其他目标。它只是一个可编辑的本地模板。")
-                        .padding(.bottom, 28)
+                    .disabled(summary.trimmed.isEmpty)
+                    .opacity(summary.trimmed.isEmpty ? 0.45 : 1)
                 }
-                .padding(.horizontal, 20)
-                .frame(maxWidth: 640)
-                .frame(maxWidth: .infinity)
+                .padding(20)
             }
-            .background(MolyWorkbenchBackground())
+            .background(MolyBackground())
+            .navigationTitle("记录结果")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct LaterView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    let action: PlannedAction
+    @State private var mode = 0
+    @State private var reminderDate = Date().addingTimeInterval(2 * 60 * 60)
+    @State private var resumeNote = ""
+    @State private var context = ""
+    @State private var wantsReminder = true
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    Picker("状态", selection: $mode) {
+                        Text("尚未开始").tag(0)
+                        Text("已经开始").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+
+                    if mode == 0 {
+                        if action.deferCount == 0 {
+                            DatePicker(
+                                "提醒时间",
+                                selection: $reminderDate,
+                                in: Date()...,
+                                displayedComponents: [.date, .hourAndMinute]
+                            )
+                            .datePickerStyle(.graphical)
+
+                            Button {
+                                Task {
+                                    if await store.deferCurrentAction(until: reminderDate) {
+                                        dismiss()
+                                    }
+                                }
+                            } label: {
+                                Label("放到稍后", systemImage: "clock")
+                            }
+                            .buttonStyle(MolyPrimaryButtonStyle())
+                        } else {
+                            Text("补充新的时间、场景或规划信息")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(MolyTheme.ink)
+                            TextField("这次发生了什么变化？", text: $context, axis: .vertical)
+                                .lineLimit(3...7)
+                                .molyInputSurface()
+                            Button {
+                                Task {
+                                    if await store.reviseRepeatedDeferral(context) {
+                                        dismiss()
+                                    }
+                                }
+                            } label: {
+                                Label("重新规划", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .buttonStyle(MolyPrimaryButtonStyle())
+                            .disabled(context.trimmed.isEmpty)
+                        }
+                    } else {
+                        Text("下次从哪里继续？")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(MolyTheme.ink)
+                        TextField("留下具体恢复位置", text: $resumeNote, axis: .vertical)
+                            .lineLimit(3...7)
+                            .molyInputSurface()
+                        Toggle("安排一次提醒", isOn: $wantsReminder)
+                        if wantsReminder {
+                            DatePicker(
+                                "提醒时间",
+                                selection: $reminderDate,
+                                in: Date()...,
+                                displayedComponents: [.date, .hourAndMinute]
+                            )
+                        }
+                        Button {
+                            Task {
+                                if await store.pauseCurrentAction(
+                                    resumeNote: resumeNote,
+                                    remindAt: wantsReminder ? reminderDate : nil
+                                ) {
+                                    dismiss()
+                                }
+                            }
+                        } label: {
+                            Label("保存暂停位置", systemImage: "pause")
+                        }
+                        .buttonStyle(MolyPrimaryButtonStyle())
+                        .disabled(resumeNote.trimmed.isEmpty)
+                    }
+                }
+                .padding(20)
+            }
+            .background(MolyBackground())
+            .navigationTitle("稍后")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct StuckView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var reason = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 22) {
+                Text("什么阻止了你继续？")
+                    .font(.system(.title, design: .serif, weight: .semibold))
+                    .foregroundStyle(MolyTheme.ink)
+                TextEditor(text: $reason)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .focused($isFocused)
+                    .frame(minHeight: 150)
+                    .padding(12)
+                    .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+                    .molyStroke()
+                Button {
+                    Task {
+                        if await store.submitStuck(reason) {
+                            dismiss()
+                        }
+                    }
+                } label: {
+                    Label("处理卡点", systemImage: "arrow.right")
+                }
+                .buttonStyle(MolyPrimaryButtonStyle())
+                .disabled(reason.trimmed.isEmpty)
+                Spacer()
+            }
+            .padding(20)
+            .background(MolyBackground())
+            .onAppear { isFocused = true }
+            .navigationTitle("卡住")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct ResumeActionView: View {
+    @EnvironmentObject private var store: AppStore
+    let action: PlannedAction
+    @State private var showMenu = false
+    @State private var showDetail = false
+
+    private var instruction: String {
+        if action.status == .paused {
+            return "从“\(action.resumeNote)”继续。"
+        }
+        if let date = action.deferredUntil {
+            return "在 \(date.formatted(date: .abbreviated, time: .shortened)) 后继续这一步。"
+        }
+        return action.instruction
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 24) {
+                Spacer()
+                Text(instruction)
+                    .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                    .foregroundStyle(MolyTheme.ink)
+                    .lineSpacing(7)
+                Spacer()
+                Button {
+                    Task { await store.resumeCurrentAction() }
+                } label: {
+                    Label("现在继续", systemImage: "play")
+                }
+                .buttonStyle(MolyPrimaryButtonStyle())
+            }
+            .padding(24)
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity)
+            .background(MolyBackground())
+            .navigationTitle("Moly")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showMenu = true } label: {
+                        Image(systemName: "line.3.horizontal")
+                    }
+                    .accessibilityLabel("菜单")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showDetail = true } label: {
+                        Image(systemName: "info.circle")
+                    }
+                    .accessibilityLabel("行动详情")
+                }
+            }
+            .sheet(isPresented: $showMenu) { MenuView() }
+            .sheet(isPresented: $showDetail) { ActionDetailView(action: action) }
+        }
+    }
+}
+
+struct QuietStateView: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var showMenu = false
+    @State private var showReminder = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 24) {
+                Spacer()
+                Text(store.snapshot.quietMessage ?? "现在没有需要处理的行动。")
+                    .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                    .foregroundStyle(MolyTheme.ink)
+                    .lineSpacing(7)
+                Spacer()
+                Button {
+                    Task { await store.planNextAction() }
+                } label: {
+                    Label("规划下一步", systemImage: "arrow.right")
+                }
+                .buttonStyle(MolyPrimaryButtonStyle())
+
+                Button { showReminder = true } label: {
+                    Label("设置回来规划提醒", systemImage: "clock.badge")
+                }
+                .buttonStyle(MolySecondaryButtonStyle())
+            }
+            .padding(24)
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity)
+            .background(MolyBackground())
+            .navigationTitle("Moly")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showMenu = true } label: {
@@ -661,8 +968,172 @@ struct SuggestionConfirmView: View {
                     .accessibilityLabel("菜单")
                 }
             }
-            .toolbarBackground(MolyTheme.paper, for: .navigationBar)
             .sheet(isPresented: $showMenu) { MenuView() }
+            .sheet(isPresented: $showReminder) {
+                PlanningReminderView()
+                    .presentationDetents([.medium])
+            }
+        }
+    }
+}
+
+struct PlanningReminderView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var date = Date().addingTimeInterval(24 * 60 * 60)
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 22) {
+                DatePicker(
+                    "回来规划",
+                    selection: $date,
+                    in: Date()...,
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                .datePickerStyle(.graphical)
+                Button {
+                    Task {
+                        await store.schedulePlanningReminder(at: date)
+                        dismiss()
+                    }
+                } label: {
+                    Label("设置一次提醒", systemImage: "clock")
+                }
+                .buttonStyle(MolyPrimaryButtonStyle())
+            }
+            .padding(20)
+            .background(MolyBackground())
+            .navigationTitle("规划提醒")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct PlanningBoundaryView: View {
+    @EnvironmentObject private var store: AppStore
+    let boundary: PlanningBoundary
+    @State private var showCorrection = false
+    @State private var showMenu = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 24) {
+                Spacer()
+                Text(boundary.title)
+                    .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                    .foregroundStyle(MolyTheme.ink)
+                Text(boundary.message)
+                    .font(.title3)
+                    .foregroundStyle(MolyTheme.muted)
+                    .lineSpacing(6)
+
+                if !boundary.missingInformation.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(boundary.missingInformation, id: \.self) { item in
+                            Label(item, systemImage: "questionmark.circle")
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(MolyTheme.muted)
+                }
+                Spacer()
+
+                switch boundary.kind {
+                case .goalCompleteCandidate:
+                    Button {
+                        Task { await store.confirmGoalCompletion() }
+                    } label: {
+                        Label("确认目标完成", systemImage: "checkmark")
+                    }
+                    .buttonStyle(MolyPrimaryButtonStyle())
+                    Button("还没有完成") {
+                        Task { await store.dismissBoundary() }
+                    }
+                    .buttonStyle(MolySecondaryButtonStyle())
+                case .horizonComplete:
+                    Button {
+                        Task { await store.assessGoalCompletion() }
+                    } label: {
+                        Label("判断目标是否完成", systemImage: "checkmark.circle")
+                    }
+                    .buttonStyle(MolyPrimaryButtonStyle())
+                    Button("修订下一段方向") { showCorrection = true }
+                        .buttonStyle(MolySecondaryButtonStyle())
+                case .cannotPlan:
+                    Button("修改规划信息") { showCorrection = true }
+                        .buttonStyle(MolyPrimaryButtonStyle())
+                    Button("保留现状") {
+                        Task { await store.dismissBoundary() }
+                    }
+                    .buttonStyle(MolySecondaryButtonStyle())
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity)
+            .background(MolyBackground())
+            .navigationTitle("Moly")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showMenu = true } label: {
+                        Image(systemName: "line.3.horizontal")
+                    }
+                    .accessibilityLabel("菜单")
+                }
+            }
+            .sheet(isPresented: $showCorrection) { PlanningCorrectionView() }
+            .sheet(isPresented: $showMenu) { MenuView() }
+        }
+    }
+}
+
+struct PlanningCorrectionView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var correction = ""
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("哪一处需要改？")
+                    .font(.system(.title, design: .serif, weight: .semibold))
+                    .foregroundStyle(MolyTheme.ink)
+                TextEditor(text: $correction)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 160)
+                    .padding(12)
+                    .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+                    .molyStroke()
+                Button {
+                    Task {
+                        if await store.requestPlanRevision(correction) {
+                            dismiss()
+                        }
+                    }
+                } label: {
+                    Label("重新规划", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(MolyPrimaryButtonStyle())
+                .disabled(correction.trimmed.isEmpty)
+                Spacer()
+            }
+            .padding(20)
+            .background(MolyBackground())
+            .navigationTitle("规划纠正")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
         }
     }
 }
@@ -670,268 +1141,102 @@ struct SuggestionConfirmView: View {
 struct ActionDetailView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
-    let action: NextAction
-    @State private var title: String
+    let action: PlannedAction
     @State private var instruction: String
-    @State private var criteria: String
+    @State private var evidenceRequirement: String
     @State private var minutes: Int
-    @State private var resumeNote: String
+    @State private var showCorrection = false
 
-    init(action: NextAction) {
+    init(action: PlannedAction) {
         self.action = action
-        _title = State(initialValue: action.title)
         _instruction = State(initialValue: action.instruction)
-        _criteria = State(initialValue: action.completionCriteria)
+        _evidenceRequirement = State(initialValue: action.evidenceRequirement)
         _minutes = State(initialValue: action.estimatedMinutes)
-        _resumeNote = State(initialValue: action.resumeNote)
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    MolyStatusPill(icon: "slider.horizontal.3", title: "可以微调", tone: MolyTheme.lake)
+                VStack(alignment: .leading, spacing: 24) {
+                    PlanSection(title: "目标", text: store.activeGoal?.displayTitle ?? "")
+                    PlanSection(title: "当前阶段", text: store.plan?.activeMilestone?.outcome ?? "")
+                    PlanSection(title: "为什么现在做", text: action.whyNow)
+                    PlanSection(title: "规划理由", text: action.rationale)
 
-                    MolyPanel(spacing: 14) {
-                        MolyDetailBlock(title: "所属目标", text: store.activeGoal?.title ?? "未命名目标")
-                        Divider().overlay(MolyTheme.line)
-                        MolyDetailBlock(title: "为什么是现在", text: action.whyNow)
-                    }
-
-                    MolyPanel(spacing: 16) {
-                        MolyFieldLabel("行动")
-                        TextField("行动标题", text: $title, axis: .vertical)
-                            .lineLimit(2...4)
-                            .molyInput()
-
-                        MolyFieldLabel("行动说明")
-                        TextField("怎么做", text: $instruction, axis: .vertical)
-                            .lineLimit(2...5)
-                            .molyInput()
-
-                        MolyFieldLabel("完成标准")
-                        TextField("怎样算完成", text: $criteria, axis: .vertical)
-                            .lineLimit(2...5)
-                            .molyInput()
-
-                        MolyFieldLabel("下次从这里继续")
-                        TextField("恢复提示", text: $resumeNote, axis: .vertical)
-                            .lineLimit(2...5)
-                            .molyInput()
-
-                        HStack {
-                            Label("预计 \(minutes) 分钟", systemImage: "timer")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(MolyTheme.ink)
-                            Spacer()
-                            Stepper("预计用时", value: $minutes, in: 1...30)
-                                .labelsHidden()
-                        }
-                        .padding(.vertical, 4)
-                    }
-
-                    if let url = action.resourceURL {
-                        Link(destination: url) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "arrow.up.right.square")
-                                Text("打开材料")
-                                Spacer()
-                                Text(url.host ?? "外部链接")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(MolyTheme.muted)
+                    if !action.assumptions.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            MolySectionTitle("假设")
+                            ForEach(action.assumptions, id: \.self) { item in
+                                Label(item, systemImage: "questionmark.circle")
                             }
                         }
-                        .buttonStyle(MolyMenuRowButtonStyle())
                     }
+
+                    Divider().overlay(MolyTheme.line)
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        MolySectionTitle("行动")
+                        TextField("行动指令", text: $instruction, axis: .vertical)
+                            .lineLimit(2...5)
+                            .molyInputSurface()
+                        MolySectionTitle("证据要求")
+                        TextField("证据要求", text: $evidenceRequirement, axis: .vertical)
+                            .lineLimit(2...5)
+                            .molyInputSurface()
+                        Stepper("预计 \(minutes) 分钟", value: $minutes, in: 5...15)
+                    }
+
+                    if !action.references.isEmpty {
+                        Divider().overlay(MolyTheme.line)
+                        VStack(alignment: .leading, spacing: 10) {
+                            MolySectionTitle("引用")
+                            ForEach(action.references, id: \.self) { reference in
+                                if let url = URL(string: reference),
+                                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                                    Link(destination: url) {
+                                        Label(reference, systemImage: "arrow.up.right.square")
+                                            .lineLimit(2)
+                                    }
+                                } else {
+                                    ShareLink(item: reference) {
+                                        Label(reference, systemImage: "square.and.arrow.up")
+                                            .lineLimit(2)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Button {
+                        Task {
+                            if await store.updateCurrentAction(
+                                instruction: instruction,
+                                evidenceRequirement: evidenceRequirement,
+                                estimatedMinutes: minutes
+                            ) {
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        Label("保存修改", systemImage: "checkmark")
+                    }
+                    .buttonStyle(MolyPrimaryButtonStyle())
+
+                    Button("纠正规划方向") { showCorrection = true }
+                        .buttonStyle(MolySecondaryButtonStyle())
                 }
                 .padding(20)
                 .padding(.bottom, 24)
             }
-            .background(MolyWorkbenchBackground())
+            .background(MolyBackground())
             .navigationTitle("行动详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        Task {
-                            await store.updateCurrentAction(
-                                title: title,
-                                instruction: instruction,
-                                completionCriteria: criteria,
-                                estimatedMinutes: minutes,
-                                resumeNote: resumeNote
-                            )
-                            dismiss()
-                        }
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(
-                        title.trimmed.isEmpty ||
-                        instruction.trimmed.isEmpty ||
-                        criteria.trimmed.isEmpty
-                    )
-                }
             }
-            .toolbarBackground(MolyTheme.paper, for: .navigationBar)
-        }
-    }
-}
-
-struct DeferOptionsView: View {
-    @Environment(\.dismiss) private var dismiss
-    let onChoose: (Date) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            MolyStatusPill(icon: "clock.arrow.circlepath", title: "稍后提醒", tone: MolyTheme.amber)
-
-            Text("什么时候再回来？")
-                .font(.system(size: 30, weight: .semibold, design: .serif))
-                .foregroundStyle(MolyTheme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text("这一步仍在主线上，只是不要求现在完成。")
-                .foregroundStyle(MolyTheme.muted)
-
-            VStack(spacing: 10) {
-                MolyOptionButton("30 分钟后") {
-                    onChoose(Date().addingTimeInterval(30 * 60))
-                    dismiss()
-                }
-                MolyOptionButton("2 小时后") {
-                    onChoose(Date().addingTimeInterval(2 * 60 * 60))
-                    dismiss()
-                }
-                MolyOptionButton("明天这个时候") {
-                    onChoose(Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date())
-                    dismiss()
-                }
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(MolyWorkbenchBackground())
-    }
-}
-
-struct AdjustmentView: View {
-    @Environment(\.dismiss) private var dismiss
-    let title: String
-    let first: (String, AdjustmentReason)
-    let second: (String, AdjustmentReason)
-    let thirdLabel: String
-    let onReason: (AdjustmentReason, String) -> Void
-    let onThird: () -> Void
-    @State private var customText = ""
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                MolyStatusPill(icon: "wrench.adjustable", title: "把入口改小", tone: MolyTheme.clay)
-
-                Text(title)
-                    .font(.system(size: 30, weight: .semibold, design: .serif))
-                    .foregroundStyle(MolyTheme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text("选最接近的一项，Moly 会把入口改小。")
-                    .foregroundStyle(MolyTheme.muted)
-
-                VStack(spacing: 10) {
-                    MolyOptionButton(first.0) {
-                        onReason(first.1, "")
-                        dismiss()
-                    }
-                    MolyOptionButton(second.0) {
-                        onReason(second.1, "")
-                        dismiss()
-                    }
-                    MolyOptionButton(thirdLabel) {
-                        onThird()
-                        dismiss()
-                    }
-                }
-
-                Divider().overlay(MolyTheme.line)
-
-                MolyFieldLabel("或者写一句")
-                TextField("例如：我不知道从哪个文件开始", text: $customText, axis: .vertical)
-                    .lineLimit(2...5)
-                    .molyInput()
-
-                Button {
-                    onReason(.custom, customText)
-                    dismiss()
-                } label: {
-                    Label("用这句话改写", systemImage: "arrow.triangle.2.circlepath")
-                }
-                .buttonStyle(MolyPrimaryButtonStyle())
-                .disabled(customText.trimmed.isEmpty)
-                .opacity(customText.trimmed.isEmpty ? 0.45 : 1)
-            }
-            .padding(20)
-        }
-        .background(MolyWorkbenchBackground())
-    }
-}
-
-struct CaptureIdeaView: View {
-    @EnvironmentObject private var store: AppStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 20) {
-                MolyStatusPill(icon: "archivebox", title: "默认冻结", tone: MolyTheme.lake)
-
-                Text("先收好，不展开")
-                    .font(.system(size: 30, weight: .semibold, design: .serif))
-                    .foregroundStyle(MolyTheme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text("它会进入冻结箱，不会替换现在的主线。")
-                    .foregroundStyle(MolyTheme.muted)
-
-                TextEditor(text: $text)
-                    .font(.title3)
-                    .scrollContentBackground(.hidden)
-                    .padding(14)
-                    .frame(minHeight: 180)
-                    .background(MolyTheme.paperRaised, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: MolyTheme.radius)
-                            .stroke(MolyTheme.line, lineWidth: 1)
-                    )
-                    .accessibilityLabel("想法内容")
-
-                Button {
-                    Task {
-                        await store.captureIdea(text)
-                        dismiss()
-                    }
-                } label: {
-                    Label("保存到冻结箱", systemImage: "tray.and.arrow.down")
-                }
-                .buttonStyle(MolyPrimaryButtonStyle())
-                .disabled(text.trimmed.isEmpty)
-                .opacity(text.trimmed.isEmpty ? 0.45 : 1)
-
-                Spacer()
-            }
-            .padding(20)
-            .background(MolyWorkbenchBackground())
-            .navigationTitle("捕获想法")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
-            .toolbarBackground(MolyTheme.paper, for: .navigationBar)
+            .sheet(isPresented: $showCorrection) { PlanningCorrectionView() }
         }
     }
 }
@@ -940,117 +1245,61 @@ struct MenuView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @State private var showCapture = false
-
-    private var reminderDate: Date {
-        let minute = store.snapshot.preferences.dailyReminderMinute
-        return Calendar.current.date(
-            bySettingHour: minute / 60,
-            minute: minute % 60,
-            second: 0,
-            of: Date()
-        ) ?? Date()
-    }
+    @State private var confirmPauseGoal = false
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    MolyStatusPill(icon: "line.3.horizontal", title: "Moly 控制台", tone: MolyTheme.lake)
-                        .padding(.top, 8)
+            List {
+                Section {
+                    Button { showCapture = true } label: {
+                        Label("捕获想法", systemImage: "plus")
+                    }
 
-                    Button {
-                        showCapture = true
+                    NavigationLink {
+                        InboxView()
                     } label: {
-                        HStack {
-                            Image(systemName: "plus.circle")
-                            Text("捕获一个想法")
-                            Spacer()
-                            Text("默认冻结")
-                                .font(.caption)
-                                .foregroundStyle(MolyTheme.muted)
-                        }
-                    }
-                    .buttonStyle(MolyMenuRowButtonStyle())
-
-                    MolyPanel(spacing: 10) {
-                        MolyFieldLabel("唯一活跃目标")
-                        Text(store.activeGoal?.title ?? "尚未设置")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(MolyTheme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let why = store.activeGoal?.why, !why.isEmpty {
-                            Text(why)
-                                .font(.subheadline)
-                                .foregroundStyle(MolyTheme.muted)
-                                .lineSpacing(4)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    MolyPanel(spacing: 12) {
-                        HStack {
-                            MolyFieldLabel("冻结箱")
-                            Spacer()
-                            Text("\(store.snapshot.frozenIdeas.count)")
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(MolyTheme.muted)
-                        }
-
-                        if store.snapshot.frozenIdeas.isEmpty {
-                            Text("这里暂时是空的。")
-                                .foregroundStyle(MolyTheme.muted)
-                        } else {
-                            ForEach(store.snapshot.frozenIdeas.prefix(8)) { idea in
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(idea.text)
-                                        .foregroundStyle(MolyTheme.ink)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Text(idea.createdAt.formatted(date: .abbreviated, time: .omitted))
-                                        .font(.caption)
-                                        .foregroundStyle(MolyTheme.muted)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 8)
-                                Divider().overlay(MolyTheme.line)
-                            }
-                        }
-                    }
-
-                    MolyPanel(spacing: 14) {
-                        MolyFieldLabel("本地提醒")
-                        Toggle(
-                            "每天提醒一次",
-                            isOn: Binding(
-                                get: { store.snapshot.preferences.remindersEnabled },
-                                set: { enabled in
-                                    Task { await store.setRemindersEnabled(enabled) }
-                                }
-                            )
-                        )
-                        .tint(MolyTheme.moss)
-
-                        if store.snapshot.preferences.remindersEnabled {
-                            DatePicker(
-                                "提醒时间",
-                                selection: Binding(
-                                    get: { reminderDate },
-                                    set: { date in
-                                        Task { await store.setDailyReminderTime(date) }
-                                    }
-                                ),
-                                displayedComponents: .hourAndMinute
-                            )
-                            .datePickerStyle(.compact)
-                        }
-
-                        MolyQuietNote(text: "锁屏通知不会显示行动正文。")
+                        Label("想法箱", systemImage: "tray")
                     }
                 }
-                .padding(20)
-                .padding(.bottom, 30)
+
+                if store.activeGoal != nil {
+                    Section("当前目标") {
+                        NavigationLink {
+                            PlanDetailsView()
+                        } label: {
+                            Label("计划详情", systemImage: "map")
+                        }
+                        Button {
+                            confirmPauseGoal = true
+                        } label: {
+                            Label("暂停目标", systemImage: "pause")
+                        }
+                    }
+                }
+
+                Section {
+                    NavigationLink {
+                        GoalArchiveView()
+                    } label: {
+                        Label("暂停与完成", systemImage: "archivebox")
+                    }
+                    NavigationLink {
+                        HistoryView()
+                    } label: {
+                        Label("记录", systemImage: "clock.arrow.circlepath")
+                    }
+                }
+
+                Section {
+                    NavigationLink {
+                        SettingsView()
+                    } label: {
+                        Label("设置", systemImage: "gearshape")
+                    }
+                }
             }
-            .background(MolyWorkbenchBackground())
+            .scrollContentBackground(.hidden)
+            .background(MolyBackground())
             .navigationTitle("Moly")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1058,122 +1307,626 @@ struct MenuView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .toolbarBackground(MolyTheme.paper, for: .navigationBar)
             .sheet(isPresented: $showCapture) { CaptureIdeaView() }
+            .alert("暂停当前目标？", isPresented: $confirmPauseGoal) {
+                Button("取消", role: .cancel) {}
+                Button("暂停") {
+                    Task {
+                        await store.pauseActiveGoal()
+                        dismiss()
+                    }
+                }
+            } message: {
+                Text("计划、行动与记录会完整保留，已安排的提醒会取消。")
+            }
         }
     }
 }
 
-struct MolyWorkbenchBackground: View {
-    var body: some View {
-        ZStack {
-            MolyTheme.paper.ignoresSafeArea()
-            LinearGradient(
-                colors: [
-                    MolyTheme.paperRaised.opacity(0.86),
-                    MolyTheme.paper,
-                    MolyTheme.mist.opacity(0.46)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+struct CaptureIdeaView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @FocusState private var isFocused: Bool
 
-            VStack(spacing: 0) {
-                Rectangle()
-                    .fill(MolyTheme.lake.opacity(0.10))
-                    .frame(height: 1)
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("记下想法")
+                    .font(.system(.title, design: .serif, weight: .semibold))
+                    .foregroundStyle(MolyTheme.ink)
+                TextEditor(text: $text)
+                    .font(.title3)
+                    .scrollContentBackground(.hidden)
+                    .focused($isFocused)
+                    .frame(minHeight: 190)
+                    .padding(12)
+                    .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+                    .molyStroke()
+                Button {
+                    Task {
+                        if await store.captureIdea(text) {
+                            dismiss()
+                        }
+                    }
+                } label: {
+                    Label("保存", systemImage: "tray.and.arrow.down")
+                }
+                .buttonStyle(MolyPrimaryButtonStyle())
+                .disabled(text.trimmed.isEmpty)
                 Spacer()
-                Rectangle()
-                    .fill(MolyTheme.ink.opacity(0.06))
-                    .frame(height: 1)
             }
-            .ignoresSafeArea()
+            .padding(20)
+            .background(MolyBackground())
+            .onAppear { isFocused = true }
+            .navigationTitle("捕获想法")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
         }
     }
 }
 
-struct MolyPanel<Content: View>: View {
-    private let spacing: CGFloat
-    private let content: Content
+struct InboxView: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var selectedIdea: InboxIdea?
 
-    init(spacing: CGFloat = 18, @ViewBuilder content: () -> Content) {
-        self.spacing = spacing
-        self.content = content()
+    var body: some View {
+        List {
+            if store.snapshot.inboxIdeas.isEmpty {
+                ContentUnavailableView("想法箱为空", systemImage: "tray")
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(store.snapshot.inboxIdeas) { idea in
+                    Button {
+                        selectedIdea = idea
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(idea.text)
+                                .foregroundStyle(MolyTheme.ink)
+                                .multilineTextAlignment(.leading)
+                            Text(idea.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption)
+                                .foregroundStyle(MolyTheme.muted)
+                        }
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            Task { await store.deleteIdea(idea.id) }
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(MolyBackground())
+        .navigationTitle("想法箱")
+        .alert("开始规划这个想法？", isPresented: Binding(
+            get: { selectedIdea != nil },
+            set: { if !$0 { selectedIdea = nil } }
+        )) {
+            Button("取消", role: .cancel) { selectedIdea = nil }
+            Button("开始") {
+                guard let idea = selectedIdea else { return }
+                selectedIdea = nil
+                Task { await store.startIdea(idea.id) }
+            }
+        } message: {
+            if store.activeGoal != nil {
+                Text("当前目标会先完整暂停。")
+            }
+        }
+    }
+}
+
+struct PlanDetailsView: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var showCorrection = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if let goal = store.activeGoal {
+                    PlanSection(title: "目标", text: goal.desiredOutcome)
+                    VStack(alignment: .leading, spacing: 9) {
+                        MolySectionTitle("成功标准")
+                        ForEach(goal.successCriteria, id: \.self) { item in
+                            Label(item, systemImage: "checkmark.circle")
+                        }
+                    }
+                }
+                if let plan = store.plan {
+                    Divider().overlay(MolyTheme.line)
+                    VStack(alignment: .leading, spacing: 16) {
+                        MolySectionTitle("阶段")
+                        ForEach(plan.milestones) { milestone in
+                            HStack(alignment: .top, spacing: 12) {
+                                Image(systemName: milestone.status == .completed
+                                    ? "checkmark.circle.fill"
+                                    : milestone.status == .active
+                                        ? "circle.inset.filled"
+                                        : "circle")
+                                    .foregroundStyle(milestone.status == .active ? MolyTheme.green : MolyTheme.muted)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(milestone.outcome).fontWeight(.semibold)
+                                    Text(milestone.exitCriteria)
+                                        .font(.subheadline)
+                                        .foregroundStyle(MolyTheme.muted)
+                                }
+                            }
+                        }
+                    }
+                }
+                Button("纠正规划方向") { showCorrection = true }
+                    .buttonStyle(MolySecondaryButtonStyle())
+                Button {
+                    Task { await store.assessGoalCompletion() }
+                } label: {
+                    Label("判断目标是否完成", systemImage: "checkmark.circle")
+                }
+                .buttonStyle(MolyPrimaryButtonStyle())
+            }
+            .padding(20)
+        }
+        .background(MolyBackground())
+        .navigationTitle("计划详情")
+        .sheet(isPresented: $showCorrection) { PlanningCorrectionView() }
+    }
+}
+
+struct GoalArchiveView: View {
+    @EnvironmentObject private var store: AppStore
+
+    var body: some View {
+        List {
+            if store.snapshot.archivedGoals.isEmpty {
+                ContentUnavailableView("暂无归档目标", systemImage: "archivebox")
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(store.snapshot.archivedGoals) { archive in
+                    NavigationLink {
+                        ArchivedGoalDetailView(archive: archive)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(archive.goal.displayTitle)
+                                .foregroundStyle(MolyTheme.ink)
+                                .multilineTextAlignment(.leading)
+                            Text(archive.goal.status == .paused ? "已暂停" : "已完成")
+                                .font(.caption)
+                                .foregroundStyle(archive.goal.status == .paused ? MolyTheme.amber : MolyTheme.green)
+                        }
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(MolyBackground())
+        .navigationTitle("暂停与完成")
+    }
+}
+
+/// 归档目标只读详情：完整展示保留的目标、阶段与记录；暂停目标可从这里恢复。
+struct ArchivedGoalDetailView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    let archive: GoalArchive
+    @State private var confirmResume = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                PlanSection(title: "目标", text: archive.goal.displayTitle)
+
+                if !archive.goal.successCriteria.isEmpty {
+                    VStack(alignment: .leading, spacing: 9) {
+                        MolySectionTitle("成功标准")
+                        ForEach(archive.goal.successCriteria, id: \.self) { item in
+                            Label(item, systemImage: "checkmark.circle")
+                                .foregroundStyle(MolyTheme.ink)
+                        }
+                    }
+                }
+
+                if let plan = archive.plan {
+                    Divider().overlay(MolyTheme.line)
+                    VStack(alignment: .leading, spacing: 16) {
+                        MolySectionTitle("阶段")
+                        ForEach(plan.milestones) { milestone in
+                            HStack(alignment: .top, spacing: 12) {
+                                Image(systemName: milestone.status == .completed
+                                    ? "checkmark.circle.fill"
+                                    : milestone.status == .active
+                                        ? "circle.inset.filled"
+                                        : "circle")
+                                    .foregroundStyle(milestone.status == .active ? MolyTheme.green : MolyTheme.muted)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(milestone.outcome).fontWeight(.semibold)
+                                    Text(milestone.exitCriteria)
+                                        .font(.subheadline)
+                                        .foregroundStyle(MolyTheme.muted)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !archive.evidence.isEmpty {
+                    Divider().overlay(MolyTheme.line)
+                    VStack(alignment: .leading, spacing: 10) {
+                        MolySectionTitle("记录")
+                        ForEach(archive.evidence) { evidence in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(evidence.summary)
+                                    .foregroundStyle(MolyTheme.ink)
+                                Text(evidence.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption)
+                                    .foregroundStyle(MolyTheme.muted)
+                            }
+                        }
+                    }
+                }
+
+                if archive.goal.status == .paused {
+                    Button {
+                        confirmResume = true
+                    } label: {
+                        Label("恢复这个目标", systemImage: "play")
+                    }
+                    .buttonStyle(MolyPrimaryButtonStyle())
+                }
+            }
+            .padding(20)
+        }
+        .background(MolyBackground())
+        .navigationTitle(archive.goal.status == .paused ? "已暂停目标" : "已完成目标")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("恢复这个目标？", isPresented: $confirmResume) {
+            Button("取消", role: .cancel) {}
+            Button("恢复") {
+                Task {
+                    await store.resumeArchivedGoal(archive.id)
+                    dismiss()
+                }
+            }
+        } message: {
+            if store.activeGoal != nil {
+                Text("当前目标会先完整暂停。")
+            }
+        }
+    }
+}
+
+struct HistoryView: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var editing: Evidence?
+
+    /// 已被后续纠正覆盖的记录。
+    private var correctedIDs: Set<UUID> {
+        Set(store.snapshot.evidence.compactMap(\.correctionOf))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            content
+        List {
+            if store.snapshot.evidence.isEmpty {
+                ContentUnavailableView("暂无记录", systemImage: "clock.arrow.circlepath")
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(store.snapshot.evidence.reversed()) { evidence in
+                    Button {
+                        editing = evidence
+                    } label: {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(evidence.summary)
+                                .foregroundStyle(MolyTheme.ink)
+                                .multilineTextAlignment(.leading)
+                            HStack(spacing: 8) {
+                                Text(evidence.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                if evidence.correctionOf != nil {
+                                    Text("纠正")
+                                        .foregroundStyle(MolyTheme.blue)
+                                } else if correctedIDs.contains(evidence.id) {
+                                    Text("已被纠正")
+                                        .foregroundStyle(MolyTheme.amber)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(MolyTheme.muted)
+                            ForEach(evidence.references, id: \.self) { reference in
+                                Text(reference)
+                                    .font(.caption)
+                                    .foregroundStyle(MolyTheme.blue)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .padding(.vertical, 5)
+                    }
+                }
+            }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MolyTheme.paperRaised, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
-        .overlay(
-            RoundedRectangle(cornerRadius: MolyTheme.radius)
-                .stroke(MolyTheme.line, lineWidth: 1)
-        )
-        .shadow(color: MolyTheme.shadow, radius: 18, x: 0, y: 10)
+        .scrollContentBackground(.hidden)
+        .background(MolyBackground())
+        .navigationTitle("记录")
+        .sheet(item: $editing) { evidence in
+            EvidenceEditorView(evidence: evidence)
+                .presentationDetents([.large])
+        }
     }
 }
 
-struct MolyStatusPill: View {
-    let icon: String
+/// 未被规划器消费的证据可直接修改；已消费的只能追加一条指向原记录的纠正。
+struct EvidenceEditorView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    let evidence: Evidence
+    @State private var summary: String
+    @State private var references: String
+
+    private var isEditable: Bool { evidence.consumedAt == nil }
+
+    init(evidence: Evidence) {
+        self.evidence = evidence
+        _summary = State(initialValue: evidence.summary)
+        _references = State(initialValue: evidence.references.joined(separator: "\n"))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    if !isEditable {
+                        Text("这条记录已被规划使用，不能改写；请补充一条纠正，原记录会保留。")
+                            .font(.footnote)
+                            .foregroundStyle(MolyTheme.muted)
+                    }
+
+                    VStack(alignment: .leading, spacing: 9) {
+                        MolySectionTitle(isEditable ? "真实结果" : "纠正内容")
+                        TextEditor(text: $summary)
+                            .font(.body)
+                            .scrollContentBackground(.hidden)
+                            .frame(minHeight: 130)
+                            .padding(12)
+                            .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+                            .molyStroke()
+                    }
+
+                    VStack(alignment: .leading, spacing: 9) {
+                        MolySectionTitle("引用（可选，每行一个）")
+                        TextField("URL、文件路径或其他标识", text: $references, axis: .vertical)
+                            .lineLimit(2...6)
+                            .molyInputSurface()
+                    }
+
+                    Button {
+                        let items = references
+                            .split(whereSeparator: \.isNewline)
+                            .map(String.init)
+                        Task {
+                            let saved = isEditable
+                                ? await store.editPendingEvidence(
+                                    id: evidence.id, summary: summary, references: items)
+                                : await store.correctEvidence(
+                                    id: evidence.id, summary: summary, references: items)
+                            if saved { dismiss() }
+                        }
+                    } label: {
+                        Label(isEditable ? "保存修改" : "追加纠正", systemImage: "checkmark")
+                    }
+                    .buttonStyle(MolyPrimaryButtonStyle())
+                    .disabled(summary.trimmed.isEmpty)
+                    .opacity(summary.trimmed.isEmpty ? 0.45 : 1)
+                }
+                .padding(20)
+            }
+            .background(MolyBackground())
+            .navigationTitle(isEditable ? "编辑记录" : "纠正记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.openURL) private var openURL
+    @State private var showKeySetup = false
+    @State private var constraints = ""
+    @State private var showImporter = false
+    @State private var confirmDeleteData = false
+    @State private var confirmDeleteKey = false
+    @State private var jsonURL: URL?
+    @State private var markdownURL: URL?
+
+    var body: some View {
+        List {
+            Section("DeepSeek") {
+                HStack {
+                    Label(store.hasAPIKey ? "已连接" : "未连接", systemImage: store.hasAPIKey ? "checkmark.circle" : "xmark.circle")
+                    Spacer()
+                    Button(store.hasAPIKey ? "重新配置" : "连接") { showKeySetup = true }
+                }
+                if store.hasAPIKey {
+                    Button("删除 API Key", role: .destructive) { confirmDeleteKey = true }
+                }
+            }
+
+            Section("通知") {
+                LabeledContent("权限", value: notificationStatusText)
+                if store.notificationStatus == .notDetermined {
+                    Button("开启通知") {
+                        Task { await store.requestNotificationPermission() }
+                    }
+                } else if store.notificationStatus == .denied {
+                    Button("前往系统设置开启") {
+                        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                        openURL(url)
+                    }
+                }
+            }
+
+            Section("全局规划约束") {
+                TextEditor(text: $constraints)
+                    .frame(minHeight: 110)
+                Text("每行一条约束，保存后随规划请求一起发送。")
+                    .font(.caption)
+                    .foregroundStyle(MolyTheme.muted)
+                Button("保存约束") {
+                    Task {
+                        await store.updateGlobalConstraints(
+                            constraints.split(whereSeparator: \.isNewline).map(String.init)
+                        )
+                    }
+                }
+            }
+
+            Section("数据") {
+                if let jsonURL {
+                    ShareLink(item: jsonURL) {
+                        Label("导出全部 JSON", systemImage: "square.and.arrow.up")
+                    }
+                }
+                if let markdownURL, store.activeGoal != nil {
+                    ShareLink(item: markdownURL) {
+                        Label("导出当前目标 Markdown", systemImage: "doc.text")
+                    }
+                }
+                Button { showImporter = true } label: {
+                    Label("从 JSON 恢复", systemImage: "square.and.arrow.down")
+                }
+                Button("永久删除规划数据", role: .destructive) { confirmDeleteData = true }
+            }
+
+            Section("隐私") {
+                Text("目标、计划、行动与记录以本机数据为准。只有本次规划需要的当前上下文会发送给 DeepSeek；Moly 不包含遥测、广告或远程日志。")
+                    .font(.footnote)
+                    .foregroundStyle(MolyTheme.muted)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(MolyBackground())
+        .navigationTitle("设置")
+        .onAppear {
+            constraints = store.snapshot.preferences.globalConstraints.joined(separator: "\n")
+            refreshExportFiles()
+        }
+        .onChange(of: store.snapshot.contextVersion) { _, _ in
+            // 数据变化后重新生成导出文件，避免分享过期内容。
+            refreshExportFiles()
+        }
+        .sheet(isPresented: $showKeySetup) { KeySetupView(showsClose: true) }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
+            guard case let .success(url) = result else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url) {
+                Task { await store.restoreJSONData(data) }
+            }
+        }
+        .alert("删除 API Key？", isPresented: $confirmDeleteKey) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) { Task { await store.deleteAPIKey() } }
+        } message: {
+            Text("规划数据不会被删除。")
+        }
+        .alert("永久删除规划数据？", isPresented: $confirmDeleteData) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                Task { await store.deleteAllPlanningData() }
+            }
+        } message: {
+            Text("目标、计划、行动、记录和想法将无法恢复。API Key 会保留。")
+        }
+    }
+
+    private var notificationStatusText: String {
+        switch store.notificationStatus {
+        case .authorized, .provisional, .ephemeral:
+            return "已允许"
+        case .denied:
+            return "已拒绝"
+        case .notDetermined:
+            return "未请求"
+        @unknown default:
+            return "未知"
+        }
+    }
+
+    private func refreshExportFiles() {
+        do {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("MolyExports", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+            let json = directory.appendingPathComponent("moly-backup.json")
+            try store.exportJSONData().write(to: json, options: .atomic)
+            jsonURL = json
+
+            if store.activeGoal != nil {
+                let markdown = directory.appendingPathComponent("moly-goal.md")
+                try Data(store.exportActiveGoalMarkdown().utf8).write(to: markdown, options: .atomic)
+                markdownURL = markdown
+            }
+        } catch {
+            store.errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct PersistenceBlockedView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            Spacer()
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .font(.system(size: 34))
+                .foregroundStyle(MolyTheme.warning)
+            Text("本地数据需要处理")
+                .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                .foregroundStyle(MolyTheme.ink)
+            Text("Moly 无法验证现有文件，因此没有覆盖它。")
+                .font(.title3)
+                .foregroundStyle(MolyTheme.muted)
+            Spacer()
+        }
+        .padding(24)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+        .background(MolyBackground())
+    }
+}
+
+struct MolyBackground: View {
+    var body: some View {
+        MolyTheme.background.ignoresSafeArea()
+    }
+}
+
+struct PlanSection: View {
     let title: String
-    var tone: Color = MolyTheme.lake
-
-    var body: some View {
-        Label(title, systemImage: icon)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(tone)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(tone.opacity(0.10), in: RoundedRectangle(cornerRadius: MolyTheme.radius))
-            .overlay(
-                RoundedRectangle(cornerRadius: MolyTheme.radius)
-                    .stroke(tone.opacity(0.18), lineWidth: 1)
-            )
-    }
-}
-
-struct MolyMetricPill: View {
-    let icon: String
     let text: String
 
     var body: some View {
-        Label(text, systemImage: icon)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(MolyTheme.muted)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
-            .background(MolyTheme.paper, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
-            .overlay(
-                RoundedRectangle(cornerRadius: MolyTheme.radius)
-                    .stroke(MolyTheme.line, lineWidth: 1)
-            )
+        VStack(alignment: .leading, spacing: 8) {
+            MolySectionTitle(title)
+            Text(text)
+                .font(.body)
+                .foregroundStyle(MolyTheme.ink)
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
-struct MolyQuietNote: View {
+struct MolySectionTitle: View {
     let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.footnote)
-            .foregroundStyle(MolyTheme.muted)
-            .lineSpacing(4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 12)
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(MolyTheme.amber.opacity(0.62))
-                    .frame(width: 3)
-            }
-    }
-}
-
-struct MolyFieldLabel: View {
-    private let text: String
 
     init(_ text: String) {
         self.text = text
@@ -1182,47 +1935,7 @@ struct MolyFieldLabel: View {
     var body: some View {
         Text(text)
             .font(.caption.weight(.semibold))
-            .tracking(0.8)
             .foregroundStyle(MolyTheme.muted)
-    }
-}
-
-struct MolyDetailBlock: View {
-    let title: String
-    let text: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            MolyFieldLabel(title)
-            Text(text)
-                .font(.body)
-                .foregroundStyle(MolyTheme.ink)
-                .lineSpacing(4)
-        }
-    }
-}
-
-struct MolyOptionButton: View {
-    let title: String
-    let action: () -> Void
-
-    init(_ title: String, action: @escaping () -> Void) {
-        self.title = title
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            HStack {
-                Text(title)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(MolyTheme.muted)
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(MolyMenuRowButtonStyle())
     }
 }
 
@@ -1230,56 +1943,100 @@ struct MolyPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold))
-            .foregroundStyle(Color.white)
+            .foregroundStyle(.white)
             .frame(maxWidth: .infinity, minHeight: 52)
-            .background(MolyTheme.moss, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
-            .shadow(color: MolyTheme.moss.opacity(configuration.isPressed ? 0.05 : 0.20), radius: 12, x: 0, y: 7)
-            .opacity(configuration.isPressed ? 0.78 : 1)
-            .scaleEffect(configuration.isPressed ? 0.99 : 1)
+            .background(MolyTheme.green, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+            .opacity(configuration.isPressed ? 0.72 : 1)
     }
 }
 
 struct MolySecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
+            .font(.body.weight(.semibold))
             .foregroundStyle(MolyTheme.ink)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(MolyTheme.paperRaised, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
-            .overlay(
-                RoundedRectangle(cornerRadius: MolyTheme.radius)
-                    .stroke(MolyTheme.line, lineWidth: 1)
-            )
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+            .molyStroke()
             .opacity(configuration.isPressed ? 0.68 : 1)
     }
 }
 
-struct MolyMenuRowButtonStyle: ButtonStyle {
+struct MolyIconButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.body.weight(.medium))
+            .font(.title3.weight(.semibold))
             .foregroundStyle(MolyTheme.ink)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 54)
-            .background(MolyTheme.paperRaised, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
-            .overlay(
-                RoundedRectangle(cornerRadius: MolyTheme.radius)
-                    .stroke(MolyTheme.line, lineWidth: 1)
-            )
+            .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+            .molyStroke()
             .opacity(configuration.isPressed ? 0.68 : 1)
+    }
+}
+
+struct MolyWarningIconButtonStyle: ButtonStyle {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(MolyTheme.warning)
+            .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+            .overlay {
+                RoundedRectangle(cornerRadius: MolyTheme.radius)
+                    .stroke(
+                        MolyTheme.warning.opacity(contrast == .increased ? 0.8 : 0.35),
+                        lineWidth: 1
+                    )
+            }
+            .opacity(configuration.isPressed ? 0.68 : 1)
+    }
+}
+
+struct MolyOptionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+                .foregroundStyle(MolyTheme.ink)
+                .multilineTextAlignment(.leading)
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(MolyTheme.muted)
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 54)
+        .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+        .molyStroke()
+        .opacity(configuration.isPressed ? 0.68 : 1)
+    }
+}
+
+/// 提高对比度开启时换用更明显的描边。
+private struct MolyStrokeModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            RoundedRectangle(cornerRadius: radius)
+                .stroke(
+                    contrast == .increased ? Color.primary.opacity(0.55) : MolyTheme.line,
+                    lineWidth: 1
+                )
+        }
     }
 }
 
 private extension View {
-    func molyInput() -> some View {
-        self
-            .foregroundStyle(MolyTheme.ink)
+    func molyStroke(radius: CGFloat = MolyTheme.radius) -> some View {
+        modifier(MolyStrokeModifier(radius: radius))
+    }
+
+    func molyInputSurface() -> some View {
+        foregroundStyle(MolyTheme.ink)
             .padding(.horizontal, 14)
             .padding(.vertical, 13)
-            .background(MolyTheme.paperRaised, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
-            .overlay(
-                RoundedRectangle(cornerRadius: MolyTheme.radius)
-                    .stroke(MolyTheme.line, lineWidth: 1)
-            )
+            .background(MolyTheme.surface, in: RoundedRectangle(cornerRadius: MolyTheme.radius))
+            .molyStroke()
     }
 }

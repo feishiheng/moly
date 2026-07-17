@@ -1,599 +1,720 @@
 import XCTest
+import UserNotifications
 @testable import Moly
 
 actor MemoryRepository: SnapshotRepository {
     private var value: AppSnapshot?
-    private var saves = 0
     private var loads = 0
-    private let loadDelayNanoseconds: UInt64
-    private let saveDelayNanoseconds: UInt64
+    private var saves = 0
+    private let loadDelay: UInt64
+    private let saveDelay: UInt64
 
     init(
         _ value: AppSnapshot? = nil,
-        loadDelayNanoseconds: UInt64 = 0,
-        saveDelayNanoseconds: UInt64 = 0
+        loadDelay: UInt64 = 0,
+        saveDelay: UInt64 = 0
     ) {
         self.value = value
-        self.loadDelayNanoseconds = loadDelayNanoseconds
-        self.saveDelayNanoseconds = saveDelayNanoseconds
+        self.loadDelay = loadDelay
+        self.saveDelay = saveDelay
     }
 
     func load() async throws -> AppSnapshot? {
         loads += 1
-        if loadDelayNanoseconds > 0 {
-            try await Task.sleep(nanoseconds: loadDelayNanoseconds)
-        }
+        if loadDelay > 0 { try await Task.sleep(nanoseconds: loadDelay) }
         return value
     }
 
     func save(_ snapshot: AppSnapshot) async throws {
-        if saveDelayNanoseconds > 0 {
-            try await Task.sleep(nanoseconds: saveDelayNanoseconds)
-        }
+        if saveDelay > 0 { try await Task.sleep(nanoseconds: saveDelay) }
         value = snapshot
         saves += 1
     }
 
-    func storedSnapshot() -> AppSnapshot? {
-        value
+    func delete() async throws {
+        value = nil
     }
 
-    func saveCount() -> Int {
-        saves
+    func stored() -> AppSnapshot? { value }
+    func loadCount() -> Int { loads }
+    func saveCount() -> Int { saves }
+}
+
+enum SimulatedSaveFailure: Error {
+    case blocked
+}
+
+/// 可以按需让保存失败的仓库，用于验证提交失败时的回滚行为。
+actor ToggleableFailRepository: SnapshotRepository {
+    private var stored: AppSnapshot?
+    private var shouldFail = false
+
+    init(_ snapshot: AppSnapshot?) {
+        stored = snapshot
     }
 
-    func loadCount() -> Int {
-        loads
+    func load() async throws -> AppSnapshot? { stored }
+
+    func save(_ snapshot: AppSnapshot) async throws {
+        if shouldFail { throw SimulatedSaveFailure.blocked }
+        stored = snapshot
     }
+
+    func delete() async throws { stored = nil }
+
+    func setShouldFail(_ value: Bool) { shouldFail = value }
+}
+
+actor KeyStoreStub: APIKeyStoring {
+    private var key: String?
+
+    init(_ key: String? = "test-key") {
+        self.key = key
+    }
+
+    func read() async throws -> String? { key }
+    func save(_ key: String) async throws { self.key = key }
+    func delete() async throws { key = nil }
+}
+
+actor KeyValidatorStub: APIKeyValidating {
+    private var failure: DeepSeekError?
+    private var validatedKeys: [String] = []
+
+    init(failure: DeepSeekError? = nil) {
+        self.failure = failure
+    }
+
+    func validateAPIKey(_ key: String) async throws {
+        validatedKeys.append(key)
+        if let failure { throw failure }
+    }
+
+    func keys() -> [String] { validatedKeys }
 }
 
 actor ReminderSpy: ReminderScheduling {
-    private var authorization = true
-    private var reconciled: [AppSnapshot] = []
+    private let allowed: Bool
+    private var snapshots: [AppSnapshot] = []
 
-    init(authorization: Bool = true) {
-        self.authorization = authorization
+    init(allowed: Bool = true) {
+        self.allowed = allowed
     }
 
-    func requestAuthorization() async -> Bool {
-        authorization
-    }
+    func requestAuthorization() async -> Bool { allowed }
 
     func reconcile(snapshot: AppSnapshot, now: Date) async {
-        reconciled.append(snapshot)
+        snapshots.append(snapshot)
     }
 
-    func lastSnapshot() -> AppSnapshot? {
-        reconciled.last
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        allowed ? .authorized : .denied
+    }
+
+    func lastSnapshot() -> AppSnapshot? { snapshots.last }
+}
+
+actor PlannerStub: AIPlanner {
+    private var responses: [PlanningOperation: [PlannerEnvelope]] = [:]
+    private var failures: [PlanningOperation: [DeepSeekError]] = [:]
+    private var calls: [PlanningOperation: Int] = [:]
+    private(set) var nextContexts: [NextActionContext] = []
+
+    func enqueue(_ response: PlannerEnvelope, for operation: PlanningOperation) {
+        responses[operation, default: []].append(response)
+    }
+
+    func enqueueFailure(_ error: DeepSeekError, for operation: PlanningOperation) {
+        failures[operation, default: []].append(error)
+    }
+
+    /// 让指定操作一直挂起，直到所在任务被取消（用于取消路径测试）。
+    private var hangingOperations: Set<PlanningOperation> = []
+
+    func hang(_ operation: PlanningOperation) {
+        hangingOperations.insert(operation)
+    }
+
+    func callCount(_ operation: PlanningOperation) -> Int {
+        calls[operation, default: 0]
+    }
+
+    func clarifyGoal(_ context: GoalClarificationContext) async throws -> PlannerEnvelope {
+        calls[.clarifyGoal, default: 0] += 1
+        try await waitIfHanging(.clarifyGoal)
+        return try next(.clarifyGoal)
+    }
+
+    func createOrRevisePlan(_ context: PlanRevisionContext) async throws -> PlannerEnvelope {
+        calls[.createOrRevisePlan, default: 0] += 1
+        try await waitIfHanging(.createOrRevisePlan)
+        return try next(.createOrRevisePlan)
+    }
+
+    func chooseNextAction(_ context: NextActionContext) async throws -> PlannerEnvelope {
+        calls[.chooseNextAction, default: 0] += 1
+        try await waitIfHanging(.chooseNextAction)
+        nextContexts.append(context)
+        return try next(.chooseNextAction)
+    }
+
+    func handleFeedback(_ context: FeedbackContext) async throws -> PlannerEnvelope {
+        calls[.handleFeedback, default: 0] += 1
+        try await waitIfHanging(.handleFeedback)
+        return try next(.handleFeedback)
+    }
+
+    func assessCompletion(_ context: CompletionContext) async throws -> PlannerEnvelope {
+        calls[.assessCompletion, default: 0] += 1
+        try await waitIfHanging(.assessCompletion)
+        return try next(.assessCompletion)
+    }
+
+    private func waitIfHanging(_ operation: PlanningOperation) async throws {
+        guard hangingOperations.contains(operation) else { return }
+        // 只随任务取消而结束，模拟迟迟不返回的网络请求。
+        try await Task.sleep(nanoseconds: .max)
+    }
+
+    private func next(_ operation: PlanningOperation) throws -> PlannerEnvelope {
+        if var queuedFailures = failures[operation], !queuedFailures.isEmpty {
+            let failure = queuedFailures.removeFirst()
+            failures[operation] = queuedFailures
+            throw failure
+        }
+        guard var queued = responses[operation], !queued.isEmpty else {
+            throw DeepSeekError.invalidResponse
+        }
+        let response = queued.removeFirst()
+        responses[operation] = queued
+        return response
     }
 }
 
 final class TestClock {
     var date: Date
-
-    init(_ date: Date) {
-        self.date = date
-    }
+    init(_ date: Date) { self.date = date }
 }
 
 @MainActor
 final class AppStoreTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
-    func testCaptureIdeaNeverChangesCurrentGoalOrAction() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let store = makeStore(snapshot: snapshot, repository: repository)
+    func testFreshInstallStartsWithNoGoalOrAction() async {
+        let repository = MemoryRepository(nil)
+        let store = makeStore(snapshot: .empty, repository: repository)
+
         await store.load()
 
-        let originalGoal = store.activeGoal
-        let originalAction = store.currentAction
-        await store.captureIdea("学习画 PCB")
-
-        XCTAssertEqual(store.activeGoal, originalGoal)
-        XCTAssertEqual(store.currentAction, originalAction)
-        XCTAssertEqual(store.snapshot.frozenIdeas.first?.text, "学习画 PCB")
+        XCTAssertTrue(store.isLoaded)
+        XCTAssertNil(store.activeGoal)
+        XCTAssertNil(store.currentAction)
+        XCTAssertTrue(store.snapshot.inboxIdeas.isEmpty)
+        XCTAssertEqual(store.snapshot.schemaVersion, 3)
     }
 
-    func testCompleteClearsActionAndAddsOneQuietReceipt() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let reminders = ReminderSpy()
+    func testValidKeyIsSavedOnlyAfterValidation() async {
+        let keyStore = KeyStoreStub(nil)
+        let validator = KeyValidatorStub()
+        let store = makeStore(
+            snapshot: .empty,
+            repository: MemoryRepository(),
+            keyStore: keyStore,
+            validator: validator
+        )
+        await store.load()
+
+        await store.connectAPIKey("  secret-value  ")
+
+        XCTAssertTrue(store.hasAPIKey)
+        let saved = try? await keyStore.read()
+        XCTAssertEqual(saved, "secret-value")
+        let keys = await validator.keys()
+        XCTAssertEqual(keys, ["secret-value"])
+    }
+
+    func testInvalidKeyIsNotSaved() async {
+        let keyStore = KeyStoreStub(nil)
+        let validator = KeyValidatorStub(failure: .invalidAPIKey)
+        let store = makeStore(
+            snapshot: .empty,
+            repository: MemoryRepository(),
+            keyStore: keyStore,
+            validator: validator
+        )
+        await store.load()
+
+        await store.connectAPIKey("bad-key")
+
+        XCTAssertFalse(store.hasAPIKey)
+        let saved = try? await keyStore.read()
+        XCTAssertNil(saved)
+    }
+
+    func testSubmittingIntentShowsOneClarifyingQuestion() async {
+        let planner = PlannerStub()
+        await planner.enqueue(questionEnvelope(operation: .clarifyGoal), for: .clarifyGoal)
+        let store = makeStore(planner: planner)
+        await store.load()
+
+        await store.beginGoal("把长期积累的资料整理成可检索的系统")
+
+        XCTAssertEqual(store.activeGoal?.status, .draft)
+        XCTAssertEqual(store.pendingQuestion?.attempt, 1)
+        XCTAssertEqual(store.pendingQuestion?.options.count, 2)
+        XCTAssertNil(store.pendingPlanProposal)
+    }
+
+    func testPlanConfirmationCreatesExactlyOneCurrentAction() async throws {
+        let planner = PlannerStub()
+        await planner.enqueue(planEnvelope(operation: .clarifyGoal), for: .clarifyGoal)
+        await planner.enqueue(actionEnvelope(operation: .chooseNextAction), for: .chooseNextAction)
+        let store = makeStore(planner: planner)
+        await store.load()
+
+        await store.beginGoal("整理个人资料")
+        XCTAssertNotNil(store.pendingPlanProposal)
+        await store.confirmPlan()
+
+        let action = try XCTUnwrap(store.currentAction)
+        XCTAssertEqual(action.status, .ready)
+        XCTAssertEqual(action.estimatedMinutes, 10)
+        XCTAssertEqual(store.plan?.milestones.count, 3)
+        XCTAssertNil(store.pendingPlanProposal)
+    }
+
+    func testRecordingResultEntersQuietStateWithoutCallingPlanner() async {
+        let planner = PlannerStub()
+        let snapshot = activeSnapshot()
+        let store = makeStore(snapshot: snapshot, repository: MemoryRepository(snapshot), planner: planner)
+        await store.load()
+
+        await store.recordResult(
+            summary: "已经列出三类资料，并标记了重复来源。",
+            references: ["notes/index.txt"]
+        )
+
+        XCTAssertNil(store.currentAction)
+        XCTAssertEqual(store.snapshot.evidence.count, 1)
+        XCTAssertEqual(store.snapshot.actionHistory.last?.status, .completed)
+        XCTAssertEqual(store.snapshot.quietMessage, "结果已经留下。")
+        let calls = await planner.callCount(.chooseNextAction)
+        XCTAssertEqual(calls, 0)
+    }
+
+    func testPlanningNextConsumesPendingEvidenceOnlyAfterSuccess() async {
+        var snapshot = activeSnapshot(includeAction: false)
+        let goalID = snapshot.activeGoal!.id
+        snapshot.evidence = [
+            Evidence(
+                id: UUID(),
+                actionID: UUID(),
+                goalID: goalID,
+                summary: "得到一份可观察结果",
+                references: [],
+                createdAt: start,
+                correctionOf: nil,
+                consumedAt: nil
+            )
+        ]
+        let planner = PlannerStub()
+        await planner.enqueue(actionEnvelope(operation: .chooseNextAction), for: .chooseNextAction)
+        let store = makeStore(snapshot: snapshot, repository: MemoryRepository(snapshot), planner: planner)
+        await store.load()
+
+        await store.planNextAction()
+
+        XCTAssertNotNil(store.currentAction)
+        XCTAssertNotNil(store.snapshot.evidence.first?.consumedAt)
+        let contexts = await planner.nextContexts
+        XCTAssertEqual(contexts.first?.relevantEvidence.count, 1)
+    }
+
+    func testPlannerFailureKeepsDraftAndPendingOperation() async {
+        let planner = PlannerStub()
+        await planner.enqueueFailure(.network(.notConnectedToInternet), for: .clarifyGoal)
+        let store = makeStore(planner: planner)
+        await store.load()
+
+        await store.beginGoal("建立稳定的学习节奏")
+
+        XCTAssertEqual(store.activeGoal?.intent, "建立稳定的学习节奏")
+        XCTAssertNotNil(store.snapshot.pendingOperation)
+        XCTAssertNotNil(store.snapshot.planningThread)
+        XCTAssertNil(store.pendingQuestion)
+    }
+
+    func testFourthQuestionBecomesPlanningBoundary() async {
+        let planner = PlannerStub()
+        for _ in 0..<4 {
+            await planner.enqueue(questionEnvelope(operation: .clarifyGoal), for: .clarifyGoal)
+        }
+        let store = makeStore(planner: planner)
+        await store.load()
+
+        await store.beginGoal("改善工作交接")
+        await store.answerQuestion("回答一")
+        await store.answerQuestion("回答二")
+        await store.answerQuestion("回答三")
+
+        XCTAssertNil(store.pendingQuestion)
+        XCTAssertEqual(store.snapshot.boundary?.kind, .cannotPlan)
+        XCTAssertNil(store.snapshot.pendingOperation)
+    }
+
+    func testCapturingIdeaNeverChangesActiveGoalOrAction() async {
+        let snapshot = activeSnapshot()
+        let store = makeStore(snapshot: snapshot, repository: MemoryRepository(snapshot))
+        await store.load()
+        let goal = store.activeGoal
+        let action = store.currentAction
+
+        await store.captureIdea("以后梳理家庭文件")
+
+        XCTAssertEqual(store.activeGoal, goal)
+        XCTAssertEqual(store.currentAction, action)
+        XCTAssertEqual(store.snapshot.inboxIdeas.first?.text, "以后梳理家庭文件")
+    }
+
+    func testFirstDeferralSchedulesOneReminderAndResumeClearsIt() async {
+        let snapshot = activeSnapshot()
+        let reminders = ReminderSpy(allowed: true)
         let store = makeStore(
             snapshot: snapshot,
-            repository: repository,
+            repository: MemoryRepository(snapshot),
             reminders: reminders
         )
         await store.load()
 
-        await store.completeCurrentAction(
-            outcomeNote: "https://github.com/rust-lang/rustc_codegen_gcc/issues/123 因为它有清楚的复现"
-        )
-
-        XCTAssertNil(store.currentAction)
-        XCTAssertEqual(store.snapshot.receipts.count, 1)
-        XCTAssertEqual(store.latestReceipt?.title, snapshot.currentAction?.title)
-        XCTAssertEqual(
-            store.latestReceipt?.outcomeNote,
-            "https://github.com/rust-lang/rustc_codegen_gcc/issues/123 因为它有清楚的复现"
-        )
-        let reconciled = await reminders.lastSnapshot()
-        XCTAssertNil(reconciled?.currentAction)
-    }
-
-    func testCompletionWithoutEvidenceDoesNotAdvance() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let store = makeStore(snapshot: snapshot, repository: repository)
-        await store.load()
-
-        await store.completeCurrentAction(outcomeNote: "   ")
-
-        XCTAssertNotNil(store.currentAction)
-        XCTAssertTrue(store.snapshot.receipts.isEmpty)
-        XCTAssertTrue(store.notice?.contains("留下一行结果") == true)
-    }
-
-    func testChoosingIssueRequiresASpecificIssueLink() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let store = makeStore(snapshot: snapshot, repository: repository)
-        await store.load()
-
-        await store.completeCurrentAction(outcomeNote: "我看到一个可能合适的 issue")
-
-        XCTAssertNotNil(store.currentAction)
-        XCTAssertTrue(store.snapshot.receipts.isEmpty)
-        XCTAssertTrue(store.notice?.contains("具体的 GitHub issue 链接") == true)
-    }
-
-    func testFirstDeferralWaitsAndReturnsToReadyWhenDue() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let clock = TestClock(start)
-        let store = makeStore(
-            snapshot: snapshot,
-            repository: repository,
-            clock: clock
-        )
-        await store.load()
-
-        let due = start.addingTimeInterval(30 * 60)
-        await store.deferCurrentAction(until: due)
+        await store.deferCurrentAction(until: start.addingTimeInterval(3_600))
         XCTAssertEqual(store.currentAction?.status, .deferred)
         XCTAssertEqual(store.currentAction?.deferCount, 1)
+        XCTAssertEqual(store.snapshot.reminder?.kind, .action)
 
-        clock.date = due.addingTimeInterval(1)
-        await store.refreshForForeground()
-        XCTAssertEqual(store.currentAction?.status, .ready)
-        XCTAssertNil(store.currentAction?.deferredUntil)
-    }
-
-    func testSecondDeferralRequiresRevisionAndCannotReturnUnchanged() async throws {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let store = makeStore(snapshot: snapshot, repository: repository)
-        await store.load()
-
-        let originalID = store.currentAction?.id
-        let originalTitle = store.currentAction?.title
-        await store.deferCurrentAction(until: start.addingTimeInterval(60))
         await store.resumeCurrentAction()
-        await store.deferCurrentAction(until: start.addingTimeInterval(120))
-
-        XCTAssertEqual(store.currentAction?.status, .needsRevision)
-        XCTAssertEqual(store.currentAction?.deferCount, 2)
-        XCTAssertNotNil(store.pendingSuggestion)
-        XCTAssertNotEqual(store.pendingSuggestion?.title, originalTitle)
-
-        let suggestion = try XCTUnwrap(store.pendingSuggestion)
-        await store.acceptSuggestion(
-            title: suggestion.title,
-            instruction: suggestion.instruction,
-            completionCriteria: suggestion.completionCriteria,
-            estimatedMinutes: suggestion.estimatedMinutes
-        )
-
-        XCTAssertEqual(store.currentAction?.id, originalID)
         XCTAssertEqual(store.currentAction?.status, .ready)
+        XCTAssertNil(store.snapshot.reminder)
+    }
+
+    func testPausedActionRequiresAndRestoresResumePosition() async {
+        let snapshot = activeSnapshot()
+        let store = makeStore(snapshot: snapshot, repository: MemoryRepository(snapshot))
+        await store.load()
+
+        await store.pauseCurrentAction(resumeNote: "从第二类资料的命名冲突继续", remindAt: nil)
+
+        XCTAssertEqual(store.currentAction?.status, .paused)
+        XCTAssertEqual(store.currentAction?.resumeNote, "从第二类资料的命名冲突继续")
         XCTAssertEqual(store.currentAction?.deferCount, 0)
-        XCTAssertNotEqual(store.currentAction?.title, originalTitle)
+
+        await store.resumeCurrentAction()
+        XCTAssertEqual(store.currentAction?.status, .ready)
     }
 
-    func testCompletionEvidenceAdvancesOpenSourceTemplate() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let store = makeStore(snapshot: snapshot, repository: repository)
+    func testStuckPreservesSourceAndCreatesLinkedUnblockingAction() async throws {
+        let snapshot = activeSnapshot()
+        let sourceID = try XCTUnwrap(snapshot.currentAction?.id)
+        let planner = PlannerStub()
+        await planner.enqueue(actionEnvelope(operation: .handleFeedback), for: .handleFeedback)
+        let store = makeStore(snapshot: snapshot, repository: MemoryRepository(snapshot), planner: planner)
         await store.load()
 
-        await store.completeCurrentAction(
-            outcomeNote: "https://github.com/rust-lang/rustc_codegen_gcc/issues/123 这个问题有明确边界"
-        )
-        await store.prepareNextAction()
+        await store.submitStuck("缺少判断重复资料的标准")
 
-        XCTAssertEqual(store.pendingSuggestion?.title, "只读完选中 issue 的描述")
-        XCTAssertEqual(
-            store.pendingSuggestion?.resourceURL?.absoluteString,
-            "https://github.com/rust-lang/rustc_codegen_gcc/issues/123"
-        )
+        XCTAssertEqual(store.snapshot.actionHistory.last(where: { $0.id == sourceID })?.status, .blocked)
+        XCTAssertEqual(store.currentAction?.sourceActionID, sourceID)
+        XCTAssertEqual(store.currentAction?.status, .ready)
     }
 
-    func testFreezingNewGoalReallyRemovesItFromActiveSlot() async {
-        let empty = AppSnapshot()
-        let repository = MemoryRepository(empty)
-        let store = makeStore(snapshot: empty, repository: repository)
+    func testPausingGoalArchivesPlanActionsAndEvidenceTogether() async {
+        var snapshot = activeSnapshot()
+        snapshot.evidence = [
+            Evidence(
+                id: UUID(),
+                actionID: UUID(),
+                goalID: snapshot.activeGoal!.id,
+                summary: "已有结果",
+                references: [],
+                createdAt: start,
+                correctionOf: nil,
+                consumedAt: start
+            )
+        ]
+        let store = makeStore(snapshot: snapshot, repository: MemoryRepository(snapshot))
         await store.load()
 
-        await store.createGoal(title: "学习天文学", why: "我一直很好奇")
-        XCTAssertEqual(store.pendingSuggestion?.origin, .newGoal)
-        await store.freezePendingSuggestion()
+        await store.pauseActiveGoal()
 
         XCTAssertNil(store.activeGoal)
-        XCTAssertNil(store.pendingSuggestion)
-        XCTAssertEqual(store.snapshot.frozenIdeas.first?.text, "学习天文学")
+        XCTAssertEqual(store.snapshot.archivedGoals.count, 1)
+        XCTAssertEqual(store.snapshot.archivedGoals.first?.goal.status, .paused)
+        XCTAssertEqual(store.snapshot.archivedGoals.first?.evidence.count, 1)
+        XCTAssertNotNil(store.snapshot.archivedGoals.first?.plan)
     }
 
-    func testStuckCreatesFiveMinuteSuggestionForSameGoal() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let store = makeStore(snapshot: snapshot, repository: repository)
-        await store.load()
-
-        await store.markStuck(reason: .unclear, note: "不知道从哪个文件开始")
-
-        XCTAssertEqual(store.pendingSuggestion?.goalID, store.activeGoal?.id)
-        XCTAssertEqual(store.pendingSuggestion?.estimatedMinutes, 5)
-        XCTAssertEqual(store.currentAction?.status, .needsRevision)
-        XCTAssertTrue(store.pendingSuggestion?.whyNow.contains("不知道从哪个文件开始") == true)
-    }
-
-    func testFrozenSuggestionDoesNotActivateAnotherTask() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let store = makeStore(snapshot: snapshot, repository: repository)
-        await store.load()
-
-        await store.requestRevision(reason: .missingCondition)
-        await store.freezePendingSuggestion()
-
-        XCTAssertNil(store.currentAction)
-        XCTAssertNil(store.pendingSuggestion)
-        XCTAssertEqual(store.snapshot.frozenIdeas.count, 1)
-    }
-
-    func testColdStartRestoresSameActionFromRepository() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let first = makeStore(snapshot: snapshot, repository: repository)
-        await first.load()
-        await first.captureIdea("学习硬件")
-
-        let second = makeStore(
-            snapshot: AppSnapshot.demo(now: start.addingTimeInterval(10)),
-            repository: repository
+    func testGoalCompletionRequiresCandidateAndArchivesGoal() async {
+        var snapshot = activeSnapshot(includeAction: false)
+        snapshot.boundary = PlanningBoundary(
+            id: UUID(),
+            kind: .goalCompleteCandidate,
+            title: "目标可能完成",
+            message: "成功标准已有证据",
+            rationale: "证据完整",
+            missingInformation: [],
+            createdAt: start
         )
-        await second.load()
+        let store = makeStore(snapshot: snapshot, repository: MemoryRepository(snapshot))
+        await store.load()
 
-        XCTAssertEqual(second.currentAction?.id, snapshot.currentAction?.id)
-        XCTAssertEqual(second.snapshot.frozenIdeas.first?.text, "学习硬件")
+        await store.confirmGoalCompletion()
+
+        XCTAssertNil(store.activeGoal)
+        XCTAssertEqual(store.snapshot.archivedGoals.first?.goal.status, .completed)
     }
 
-    func testConcurrentCapturesAreSerializedWithoutLosingEitherIdea() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(
-            snapshot,
-            saveDelayNanoseconds: 40_000_000
-        )
+    func testConcurrentCapturesAreSerialized() async {
+        let snapshot = activeSnapshot()
+        let repository = MemoryRepository(snapshot, saveDelay: 25_000_000)
         let store = makeStore(snapshot: snapshot, repository: repository)
         await store.load()
 
-        async let first: Void = store.captureIdea("学习 PCB")
-        async let second: Void = store.captureIdea("学习硬件")
+        async let first = store.captureIdea("整理书架")
+        async let second = store.captureIdea("清理旧设备")
         _ = await (first, second)
 
-        let texts = Set(store.snapshot.frozenIdeas.map(\.text))
-        XCTAssertTrue(texts.contains("学习 PCB"))
-        XCTAssertTrue(texts.contains("学习硬件"))
+        let values = Set(store.snapshot.inboxIdeas.map(\.text))
+        XCTAssertEqual(values, Set(["整理书架", "清理旧设备"]))
     }
 
     func testConcurrentLoadsShareOneRepositoryRead() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(
-            snapshot,
-            loadDelayNanoseconds: 40_000_000
-        )
+        let snapshot = activeSnapshot()
+        let repository = MemoryRepository(snapshot, loadDelay: 25_000_000)
         let store = makeStore(snapshot: snapshot, repository: repository)
 
         async let first: Void = store.load()
         async let second: Void = store.load()
         _ = await (first, second)
 
-        let loadCount = await repository.loadCount()
-        XCTAssertEqual(loadCount, 1)
-        XCTAssertTrue(store.isLoaded)
-    }
-
-    func testRevisionMicroActionDoesNotAdvanceOpenSourceStage() async throws {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let store = makeStore(snapshot: snapshot, repository: repository)
-        await store.load()
-
-        await store.markStuck(reason: .unclear, note: "我还不知道该怎么选")
-        let suggestion = try XCTUnwrap(store.pendingSuggestion)
-        await store.acceptSuggestion(
-            title: suggestion.title,
-            instruction: suggestion.instruction,
-            completionCriteria: suggestion.completionCriteria,
-            estimatedMinutes: suggestion.estimatedMinutes
-        )
-        XCTAssertNil(store.currentAction?.openSourceStage)
-
-        await store.completeCurrentAction(outcomeNote: "我写下了选择 issue 时最在意的一个条件")
-        await store.prepareNextAction()
-
-        XCTAssertEqual(store.pendingSuggestion?.openSourceStage, .chooseIssue)
-        XCTAssertEqual(store.pendingSuggestion?.title, "只选一个值得继续看的入口")
-    }
-
-    func testSchemaOneDataMigratesWithoutInventingProgress() throws {
-        let goal = Goal(
-            id: UUID(),
-            title: "为 rustc_codegen_gcc 做贡献",
-            why: "留下真实开源履历",
-            createdAt: start
-        )
-        let suggestion = try XCTUnwrap(
-            LocalTemplatePlanner().nextSuggestion(
-                for: goal,
-                origin: .nextAction
-            )
-        )
-        let oldReceipt = CompletionReceipt(
-            id: UUID(),
-            actionID: UUID(),
-            goalID: goal.id,
-            title: "只选一个让你有一点好奇的 issue",
-            outcomeNote: "旧版本允许没有完成证据",
-            resourceURL: URL(string: "https://github.com/rust-lang/rustc_codegen_gcc/issues"),
-            resumeNote: "",
-            completedAt: start,
-            openSourceStage: nil
-        )
-        var legacy = AppSnapshot(
-            activeGoal: goal,
-            pendingSuggestion: suggestion,
-            receipts: [oldReceipt]
-        )
-        legacy.schemaVersion = 1
-
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let encoded = try encoder.encode(legacy)
-        guard var object = try JSONSerialization.jsonObject(with: encoded) as? [String: Any],
-              var pending = object["pendingSuggestion"] as? [String: Any],
-              var receipts = object["receipts"] as? [[String: Any]] else {
-            XCTFail("Could not create schema-one fixture")
-            return
-        }
-
-        pending.removeValue(forKey: "origin")
-        pending.removeValue(forKey: "openSourceStage")
-        object["pendingSuggestion"] = pending
-        receipts[0].removeValue(forKey: "goalID")
-        receipts[0].removeValue(forKey: "outcomeNote")
-        receipts[0].removeValue(forKey: "resumeNote")
-        receipts[0].removeValue(forKey: "openSourceStage")
-        object["receipts"] = receipts
-
-        let legacyData = try JSONSerialization.data(withJSONObject: object)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        var migrated = try decoder.decode(AppSnapshot.self, from: legacyData)
-        XCTAssertEqual(migrated.pendingSuggestion?.origin, .legacyUnknown)
-        try migrated.migrateToCurrentSchema()
-
-        XCTAssertEqual(migrated.schemaVersion, AppSnapshot.currentSchemaVersion)
-        XCTAssertEqual(migrated.pendingSuggestion?.origin, .nextAction)
-        XCTAssertEqual(migrated.pendingSuggestion?.openSourceStage, .chooseIssue)
-        XCTAssertEqual(migrated.receipts.first?.goalID, goal.id)
-        XCTAssertNil(migrated.receipts.first?.openSourceStage)
-        XCTAssertNoThrow(try migrated.validated())
-    }
-
-    func testSchemaOneValidIssueEvidenceRecoversOnlyVerifiedStage() throws {
-        let goal = Goal(
-            id: UUID(),
-            title: "为 rustc_codegen_gcc 做贡献",
-            why: "留下真实开源履历",
-            createdAt: start
-        )
-        let issueURL = URL(
-            string: "https://github.com/rust-lang/rustc_codegen_gcc/issues/123"
-        )!
-        let receipt = CompletionReceipt(
-            id: UUID(),
-            actionID: UUID(),
-            goalID: goal.id,
-            title: "只选一个让你有一点好奇的 issue",
-            outcomeNote: "我选择了这个边界清楚的问题",
-            resourceURL: issueURL,
-            resumeNote: "",
-            completedAt: start,
-            openSourceStage: nil
-        )
-        var legacy = AppSnapshot(activeGoal: goal, receipts: [receipt])
-        legacy.schemaVersion = 1
-
-        try legacy.migrateToCurrentSchema()
-
-        XCTAssertEqual(legacy.receipts.first?.openSourceStage, .chooseIssue)
-        XCTAssertEqual(
-            LocalTemplatePlanner()
-                .nextSuggestion(for: goal, receipts: legacy.receipts)?
-                .openSourceStage,
-            .readIssue
-        )
-    }
-
-    func testSchemaOneAmbiguousSuggestionUsesNonDestructiveFreeze() async throws {
-        let goal = Goal(
-            id: UUID(),
-            title: "学习天文学",
-            why: "保持好奇",
-            createdAt: start
-        )
-        let suggestion = ActionSuggestion(
-            id: UUID(),
-            goalID: goal.id,
-            replacesActionID: nil,
-            origin: .legacyUnknown,
-            title: "为这个目标留下一个可见的起点",
-            instruction: "打开一份材料。",
-            completionCriteria: "保存材料位置。",
-            whyNow: "只留下入口。",
-            estimatedMinutes: 5,
-            resourceURL: nil,
-            resumeNote: ""
-        )
-        var legacy = AppSnapshot(activeGoal: goal, pendingSuggestion: suggestion)
-        legacy.schemaVersion = 1
-        try legacy.migrateToCurrentSchema()
-        XCTAssertEqual(legacy.pendingSuggestion?.origin, .nextAction)
-
-        let repository = MemoryRepository(legacy)
-        let store = makeStore(snapshot: legacy, repository: repository)
-        await store.load()
-        await store.freezePendingSuggestion()
-
-        XCTAssertEqual(store.activeGoal, goal)
-        XCTAssertEqual(
-            store.snapshot.frozenIdeas.first?.text,
-            "为这个目标留下一个可见的起点"
-        )
-    }
-
-    func testLocalTemplateStopsAfterItsFourVerifiedStages() async throws {
-        let snapshot = AppSnapshot.demo(now: start)
-        let goal = try XCTUnwrap(snapshot.activeGoal)
-        let issueURL = URL(
-            string: "https://github.com/rust-lang/rustc_codegen_gcc/issues/123"
-        )!
-        let stages: [OpenSourceStage] = [
-            .chooseIssue,
-            .readIssue,
-            .formulateQuestion,
-            .findSourceEntry
-        ]
-        let receipts = stages.map { stage in
-            CompletionReceipt(
-                id: UUID(),
-                actionID: UUID(),
-                goalID: goal.id,
-                title: "已完成 \(stage.rawValue)",
-                outcomeNote: stage == .chooseIssue
-                    ? "\(issueURL.absoluteString) 我选择了它"
-                    : "留下了这个阶段的可见结果",
-                resourceURL: issueURL,
-                resumeNote: "",
-                completedAt: start,
-                openSourceStage: stage
-            )
-        }
-
-        XCTAssertNil(
-            LocalTemplatePlanner().nextSuggestion(for: goal, receipts: receipts)
-        )
-
-        let finished = AppSnapshot(activeGoal: goal, receipts: receipts)
-        let repository = MemoryRepository(finished)
-        let store = makeStore(snapshot: finished, repository: repository)
-        await store.load()
-        await store.prepareNextAction()
-
-        XCTAssertNil(store.pendingSuggestion)
-        XCTAssertTrue(store.notice?.contains("不会假装知道下一步") == true)
-    }
-
-    func testInvalidGoalRelationshipBlocksPersistence() async {
-        var invalid = AppSnapshot.demo(now: start)
-        let previousGoal = invalid.activeGoal!
-        invalid.activeGoal = Goal(
-            id: UUID(),
-            title: previousGoal.title,
-            why: previousGoal.why,
-            createdAt: previousGoal.createdAt
-        )
-        let repository = MemoryRepository(invalid)
-        let store = makeStore(snapshot: .demo(now: start), repository: repository)
-
-        await store.load()
-
-        XCTAssertTrue(store.persistenceBlocked)
-        XCTAssertNotNil(store.errorMessage)
-    }
-
-    func testValidationRejectsDeferredActionWithoutDeadline() {
-        var snapshot = AppSnapshot.demo(now: start)
-        snapshot.currentAction?.status = .deferred
-        snapshot.currentAction?.deferredUntil = nil
-
-        XCTAssertThrowsError(try snapshot.validated())
-    }
-
-    func testValidationRejectsRevisionStateWithoutMatchingSuggestion() {
-        var snapshot = AppSnapshot.demo(now: start)
-        snapshot.currentAction?.status = .needsRevision
-        snapshot.pendingSuggestion = nil
-
-        XCTAssertThrowsError(try snapshot.validated())
+        let count = await repository.loadCount()
+        XCTAssertEqual(count, 1)
     }
 
     func testCorruptJSONIsNotOverwritten() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true
-        )
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-
         let fileURL = directory.appendingPathComponent("state.json")
         let corrupt = Data("not-json".utf8)
         try corrupt.write(to: fileURL)
 
         let repository = JSONSnapshotRepository(fileURL: fileURL)
-        let store = makeStore(
-            snapshot: .demo(now: start),
-            repository: repository
-        )
+        let store = makeStore(snapshot: .empty, repository: repository)
         await store.load()
 
         XCTAssertTrue(store.persistenceBlocked)
         XCTAssertEqual(try Data(contentsOf: fileURL), corrupt)
     }
 
-    func testDeniedNotificationPermissionDoesNotBlockDeferral() async {
-        let snapshot = AppSnapshot.demo(now: start)
-        let repository = MemoryRepository(snapshot)
-        let reminders = ReminderSpy(authorization: false)
-        let store = makeStore(
-            snapshot: snapshot,
-            repository: repository,
-            reminders: reminders
+    func testPlannerContractRejectsActionWithoutEvidence() {
+        let invalid = PlannerEnvelope(
+            schemaVersion: 1,
+            operation: .chooseNextAction,
+            decision: .proposeAction,
+            rationale: "需要一个入口",
+            assumptions: [],
+            missingInformation: [],
+            changes: [],
+            payload: PlannerPayload(
+                question: nil,
+                goal: nil,
+                plan: nil,
+                action: ActionPayload(
+                    instruction: "列出当前资料的三个类别后停止。",
+                    evidenceRequirement: "",
+                    estimatedMinutes: 10,
+                    whyNow: "先获得边界",
+                    references: [],
+                    reminderSuggestion: nil
+                ),
+                boundary: nil,
+                completion: nil
+            )
         )
+
+        XCTAssertThrowsError(try invalid.validated(for: .chooseNextAction))
+    }
+
+    func testSnapshotRejectsActionOutsideFiveToFifteenMinutes() {
+        var snapshot = activeSnapshot()
+        snapshot.currentAction?.estimatedMinutes = 20
+
+        XCTAssertThrowsError(try snapshot.validated())
+    }
+
+    func testCancelPlanningKeepsPendingOperationWithoutError() async {
+        let planner = PlannerStub()
+        await planner.hang(.clarifyGoal)
+        let store = makeStore(planner: planner)
         await store.load()
 
-        await store.deferCurrentAction(until: start.addingTimeInterval(600))
+        let planning = Task { await store.beginGoal("整理个人资料") }
+        for _ in 0..<100 {
+            if store.isPlanning { break }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(store.isPlanning)
 
-        XCTAssertEqual(store.currentAction?.status, .deferred)
-        XCTAssertTrue(store.notice?.contains("系统提醒未开启") == true)
+        store.cancelPlanning()
+        await planning.value
+
+        XCTAssertFalse(store.isPlanning)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.notice, "规划已取消，输入仍然保留。")
+        XCTAssertNotNil(store.snapshot.pendingOperation)
+        XCTAssertEqual(store.activeGoal?.status, .draft)
+    }
+
+    func testRapidRepeatedPlanningEntryCallsPlannerOnce() async {
+        let planner = PlannerStub()
+        await planner.hang(.chooseNextAction)
+        let snapshot = activeSnapshot(includeAction: false)
+        let store = makeStore(snapshot: snapshot, repository: MemoryRepository(snapshot), planner: planner)
+        await store.load()
+
+        let planning = Task { await store.planNextAction() }
+        for _ in 0..<100 {
+            if store.isPlanning { break }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(store.isPlanning)
+
+        // isPlanning 占位期间的重复入口被静默忽略，不产生第二次请求或错误。
+        await store.planNextAction()
+        store.cancelPlanning()
+        await planning.value
+
+        let calls = await planner.callCount(.chooseNextAction)
+        XCTAssertEqual(calls, 1)
+        XCTAssertNil(store.errorMessage)
+    }
+
+    func testRecordResultFailureReturnsFalseAndKeepsState() async {
+        let snapshot = activeSnapshot()
+        let repository = ToggleableFailRepository(snapshot)
+        let store = makeStore(snapshot: snapshot, repository: repository)
+        await store.load()
+        await repository.setShouldFail(true)
+
+        let saved = await store.recordResult(summary: "写下的结果", references: [])
+
+        XCTAssertFalse(saved)
+        XCTAssertNotNil(store.errorMessage)
+        XCTAssertEqual(store.currentAction?.status, .ready)
+        XCTAssertTrue(store.snapshot.evidence.isEmpty)
+    }
+
+    func testCaptureIdeaRequiresLoadedState() async {
+        let repository = MemoryRepository(nil)
+        let store = makeStore(snapshot: .empty, repository: repository)
+
+        let saved = await store.captureIdea("还没加载时的想法")
+
+        XCTAssertFalse(saved)
+        XCTAssertTrue(store.snapshot.inboxIdeas.isEmpty)
+    }
+
+    func testRequestNotificationPermissionUpdatesStatus() async {
+        let reminders = ReminderSpy(allowed: true)
+        let store = makeStore(reminders: reminders)
+        await store.load()
+
+        await store.requestNotificationPermission()
+
+        XCTAssertEqual(store.notificationStatus, .authorized)
+    }
+
+    func testUnconsumedEvidenceCanBeEdited() async throws {
+        var snapshot = activeSnapshot(includeAction: false)
+        let goalID = try XCTUnwrap(snapshot.activeGoal?.id)
+        let evidenceID = UUID()
+        snapshot.evidence = [
+            Evidence(
+                id: evidenceID,
+                actionID: UUID(),
+                goalID: goalID,
+                summary: "原始记录",
+                references: [],
+                createdAt: start,
+                correctionOf: nil,
+                consumedAt: nil
+            ),
+            Evidence(
+                id: UUID(),
+                actionID: UUID(),
+                goalID: goalID,
+                summary: "已消费记录",
+                references: [],
+                createdAt: start,
+                correctionOf: nil,
+                consumedAt: start
+            )
+        ]
+        let store = makeStore(snapshot: snapshot, repository: MemoryRepository(snapshot))
+        await store.load()
+
+        let edited = await store.editPendingEvidence(
+            id: evidenceID,
+            summary: "改写后的记录",
+            references: ["notes/a.md"]
+        )
+        XCTAssertTrue(edited)
+        XCTAssertEqual(store.snapshot.evidence.first?.summary, "改写后的记录")
+        XCTAssertEqual(store.snapshot.evidence.first?.references, ["notes/a.md"])
+
+        let consumedID = try XCTUnwrap(store.snapshot.evidence.last?.id)
+        let rejected = await store.editPendingEvidence(id: consumedID, summary: "不允许的改写", references: [])
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(store.snapshot.evidence.last?.summary, "已消费记录")
+    }
+
+    func testCorrectEvidenceAppendsCorrectionKeepingOriginal() async throws {
+        var snapshot = activeSnapshot(includeAction: false)
+        let goalID = try XCTUnwrap(snapshot.activeGoal?.id)
+        let originalID = UUID()
+        snapshot.evidence = [
+            Evidence(
+                id: originalID,
+                actionID: UUID(),
+                goalID: goalID,
+                summary: "已消费记录",
+                references: [],
+                createdAt: start,
+                correctionOf: nil,
+                consumedAt: start
+            )
+        ]
+        let store = makeStore(snapshot: snapshot, repository: MemoryRepository(snapshot))
+        await store.load()
+
+        let corrected = await store.correctEvidence(id: originalID, summary: "补充：实际只覆盖两个来源", references: [])
+
+        XCTAssertTrue(corrected)
+        XCTAssertEqual(store.snapshot.evidence.count, 2)
+        XCTAssertEqual(store.snapshot.evidence.first?.summary, "已消费记录")
+        let correction = store.snapshot.evidence.last
+        XCTAssertEqual(correction?.correctionOf, originalID)
+        XCTAssertEqual(correction?.goalID, goalID)
+        XCTAssertNil(correction?.consumedAt)
     }
 
     private func makeStore(
-        snapshot: AppSnapshot,
-        repository: any SnapshotRepository,
+        snapshot: AppSnapshot = .empty,
+        repository: any SnapshotRepository = MemoryRepository(),
         reminders: any ReminderScheduling = ReminderSpy(),
+        keyStore: any APIKeyStoring = KeyStoreStub(),
+        validator: any APIKeyValidating = KeyValidatorStub(),
+        planner: any AIPlanner = PlannerStub(),
         clock: TestClock? = nil
     ) -> AppStore {
         let clock = clock ?? TestClock(start)
@@ -601,7 +722,168 @@ final class AppStoreTests: XCTestCase {
             initialSnapshot: snapshot,
             repository: repository,
             reminders: reminders,
+            keyStore: keyStore,
+            keyValidator: validator,
+            planner: planner,
             now: { clock.date }
+        )
+    }
+
+    private func activeSnapshot(includeAction: Bool = true) -> AppSnapshot {
+        let goalID = UUID()
+        let planID = UUID()
+        let firstMilestoneID = UUID()
+        let goal = Goal(
+            id: goalID,
+            intent: "整理个人资料",
+            desiredOutcome: "建立一个可以稳定检索的个人资料系统",
+            successCriteria: ["能在一分钟内找到已归档资料"],
+            hardConstraints: ["不上传私人文件"],
+            why: "减少重复查找",
+            context: "资料分散在多个本地目录",
+            status: .active,
+            createdAt: start,
+            updatedAt: start
+        )
+        let plan = PlanHorizon(
+            id: planID,
+            goalID: goalID,
+            version: 1,
+            milestones: [
+                Milestone(
+                    id: firstMilestoneID,
+                    outcome: "得到清晰的资料边界",
+                    exitCriteria: "资料类别和来源已经列明",
+                    status: .active
+                ),
+                Milestone(
+                    id: UUID(),
+                    outcome: "形成稳定的归档结构",
+                    exitCriteria: "新资料可以按同一规则进入",
+                    status: .pending
+                ),
+                Milestone(
+                    id: UUID(),
+                    outcome: "验证检索效果",
+                    exitCriteria: "常用资料可以快速找到",
+                    status: .pending
+                )
+            ],
+            rationale: "先明确边界，再建立结构。",
+            assumptions: [],
+            changes: [],
+            createdAt: start
+        )
+        let action = PlannedAction(
+            id: UUID(),
+            goalID: goalID,
+            planID: planID,
+            milestoneID: firstMilestoneID,
+            sourceActionID: nil,
+            instruction: "列出当前资料的三个主要来源，然后停止。",
+            evidenceRequirement: "保存一份包含三个来源的清单。",
+            estimatedMinutes: 10,
+            whyNow: "需要先看见资料边界。",
+            rationale: "这是建立结构前的最小可观察结果。",
+            assumptions: [],
+            changes: [],
+            references: [],
+            status: .ready,
+            resumeNote: "",
+            deferCount: 0,
+            deferredUntil: nil,
+            blockedReason: nil,
+            createdAt: start,
+            updatedAt: start
+        )
+        return AppSnapshot(
+            activeGoal: goal,
+            plan: plan,
+            currentAction: includeAction ? action : nil
+        )
+    }
+
+    private func questionEnvelope(operation: PlanningOperation) -> PlannerEnvelope {
+        PlannerEnvelope(
+            schemaVersion: 1,
+            operation: operation,
+            decision: .askQuestion,
+            rationale: "缺少一个影响方向的条件。",
+            assumptions: [],
+            missingInformation: ["主要使用场景"],
+            changes: [],
+            payload: PlannerPayload(
+                question: QuestionPayload(
+                    prompt: "你最需要在哪个场景找到这些资料？",
+                    options: ["工作时", "日常生活中"],
+                    missingField: "context"
+                ),
+                goal: nil,
+                plan: nil,
+                action: nil,
+                boundary: nil,
+                completion: nil
+            )
+        )
+    }
+
+    private func planEnvelope(operation: PlanningOperation) -> PlannerEnvelope {
+        PlannerEnvelope(
+            schemaVersion: 1,
+            operation: operation,
+            decision: operation == .createOrRevisePlan ? .revisePlan : .proposePlan,
+            rationale: "先明确边界，再建立结构并验证。",
+            assumptions: ["现有资料可以在本机整理"],
+            missingInformation: [],
+            changes: [],
+            payload: PlannerPayload(
+                question: nil,
+                goal: GoalContractPayload(
+                    intent: "整理个人资料",
+                    desiredOutcome: "建立一个可以稳定检索的个人资料系统",
+                    successCriteria: ["能在一分钟内找到已归档资料"],
+                    hardConstraints: ["不上传私人文件"],
+                    why: "减少重复查找",
+                    context: "资料分散在多个本地目录"
+                ),
+                plan: PlanPayload(
+                    milestones: [
+                        MilestonePayload(outcome: "明确资料边界", exitCriteria: "类别和来源已列明"),
+                        MilestonePayload(outcome: "形成归档结构", exitCriteria: "新资料可以按规则进入"),
+                        MilestonePayload(outcome: "验证检索效果", exitCriteria: "常用资料可以快速找到")
+                    ]
+                ),
+                action: nil,
+                boundary: nil,
+                completion: nil
+            )
+        )
+    }
+
+    private func actionEnvelope(operation: PlanningOperation) -> PlannerEnvelope {
+        PlannerEnvelope(
+            schemaVersion: 1,
+            operation: operation,
+            decision: .proposeAction,
+            rationale: "先获得一个可观察边界。",
+            assumptions: [],
+            missingInformation: [],
+            changes: [],
+            payload: PlannerPayload(
+                question: nil,
+                goal: nil,
+                plan: nil,
+                action: ActionPayload(
+                    instruction: "列出当前资料的三个主要来源，然后停止。",
+                    evidenceRequirement: "保存一份包含三个来源的清单。",
+                    estimatedMinutes: 10,
+                    whyNow: "需要先看见资料边界。",
+                    references: [],
+                    reminderSuggestion: nil
+                ),
+                boundary: nil,
+                completion: nil
+            )
         )
     }
 }
